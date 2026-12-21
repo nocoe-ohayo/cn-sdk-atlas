@@ -64,27 +64,74 @@ def build_elf(machine=183):
     return bytes(head)
 
 
-def build_axml(strings, utf8=False):
-    """只有字符串池 chunk 的最小二进制 AndroidManifest.xml。"""
-    offsets = []
-    data = bytearray()
+def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
+               extra=(), package="com.example.myapp"):
+    """带元素 chunk 的最小二进制 AndroidManifest.xml。
+
+    strings 是老用法，自动分：末段 CamelCase 的点分名当组件类名，
+    其余当 meta-data key。新测试用 meta_keys=/components=/extra=
+    明说，extra 只进字符串池不挂元素（模拟任意字符串常量）。
+    """
+    meta = list(meta_keys)
+    comps = list(components)
     for s in strings:
+        last = s.rsplit(".", 1)[-1]
+        if "." in s and last[:1].isupper() and any(c.islower() for c in last):
+            comps.append(s)
+        else:
+            meta.append(s)
+    ns = "http://schemas.android.com/apk/res/android"
+    pool = []
+    for s in ["manifest", "application", "service", "meta-data",
+              "name", "package", "value", ns, package] + meta + comps + list(extra):
+        if s not in pool:
+            pool.append(s)
+    idx = {s: i for i, s in enumerate(pool)}
+
+    offsets, data = [], bytearray()
+    for s in pool:
         offsets.append(len(data))
         if utf8:
             raw = s.encode("utf-8")
+            assert len(s) < 128 and len(raw) < 128  # 测试串都短，够用
             data += bytes([len(s), len(raw)]) + raw + b"\x00"
         else:
             data += struct.pack("<H", len(s)) + s.encode("utf-16-le") + b"\x00\x00"
     header_size = 28
-    strings_start = header_size + 4 * len(strings)
+    strings_start = header_size + 4 * len(pool)
     size = strings_start + len(data)
-    pool = struct.pack("<HHI", 0x0001, header_size, size)
-    pool += struct.pack("<IIIII", len(strings), 0,
-                        0x100 if utf8 else 0, strings_start, 0)
-    pool += b"".join(struct.pack("<I", o) for o in offsets)
-    pool += bytes(data)
-    return b"\x03\x00\x08\x00" + struct.pack("<I", 8 + len(pool)) + pool
+    pool_chunk = struct.pack("<HHI", 0x0001, header_size, size)
+    pool_chunk += struct.pack("<IIIII", len(pool), 0,
+                              0x100 if utf8 else 0, strings_start, 0)
+    pool_chunk += b"".join(struct.pack("<I", o) for o in offsets)
+    pool_chunk += bytes(data)
 
+    def attr(name, val, android=True):
+        # ns, name, rawValue, typedValue(size,res0,type=string,data)
+        return struct.pack("<IIIHBBI", idx[ns] if android else 0xFFFFFFFF,
+                           idx[name], idx[val], 8, 0, 3, idx[val])
+
+    def start(tag, attrs):
+        body = struct.pack("<II", 0, 0xFFFFFFFF)          # line, comment
+        body += struct.pack("<IIHHHHHH", 0xFFFFFFFF, idx[tag],
+                            20, 20, len(attrs), 0, 0, 0)  # attrExt
+        body += b"".join(attrs)
+        return struct.pack("<HHI", 0x0102, 16, 8 + len(body)) + body
+
+    def end(tag):
+        body = struct.pack("<IIII", 0, 0xFFFFFFFF, 0xFFFFFFFF, idx[tag])
+        return struct.pack("<HHI", 0x0103, 16, 8 + len(body)) + body
+
+    chunks = [pool_chunk,
+              start("manifest", [attr("package", package, android=False)]),
+              start("application", [])]
+    for c in comps:
+        chunks += [start("service", [attr("name", c)]), end("service")]
+    for k in meta:
+        chunks += [start("meta-data", [attr("name", k)]), end("meta-data")]
+    chunks += [end("application"), end("manifest")]
+    body = b"".join(chunks)
+    return b"\x03\x00\x08\x00" + struct.pack("<I", 8 + len(body)) + body
 
 def make_apk(path: Path, descriptors=(), extra_strings=(),
              manifest: bytes = b"", sos=(), extra=None, dex_blob=None):

@@ -130,10 +130,11 @@ An APK is just a zip; no decompilation needed:
 - `lib/<abi>/`: looks at `.so` file names and validates the ELF header
   (a 0-byte empty file, or a fake .so stuffed into assets, doesn't
   count).
-- `AndroidManifest.xml`: parses the string pool (utf-8 / utf-16) for
-  meta-data keys and component class names — component names usually
-  survive obfuscation, so they're the fallback when dex package names
-  are wiped out entirely.
+- `AndroidManifest.xml`: reads the `android:name` attributes of
+  meta-data and component elements (activity/service/receiver/provider)
+  — a dotted string just lying in the string pool doesn't count.
+  Component names usually survive obfuscation, so they're the fallback
+  when dex package names are wiped out entirely.
 
 Decompression is streamed with caps the whole way (64MiB per dex,
 256MiB total); zip bombs are skipped with a warning instead of blowing
@@ -147,9 +148,9 @@ and Umeng Push share `UMENG_APPKEY`, the three Jiguang siblings share
 `JPUSH_APPKEY`, Baidu/AMap maps and location share keys) are
 disambiguated: once a unique key (such as `JPUSH_CHANNEL`) or a
 package-name hit confirms one sibling, siblings supported only by the
-shared key are filtered out; if a sibling has only a .so hit, it's
-demoted to a low-confidence candidate and kept out of the official
-declaration list. When dex class names are heavily obfuscated, you get
+shared key are demoted to low-confidence candidates (not deleted —
+they may really be co-installed with their dex obfuscated) and kept
+out of the official declaration list. When dex class names are heavily obfuscated, you get
 an explicit warning — 26 of the 63 SDKs have package-name fingerprints
 only, so obfuscation makes whole swaths of them undetectable, and "not
 detected" does not mean "not integrated".
@@ -187,10 +188,10 @@ dataset; translated here for readability):
 ```
 
 `privacy_url_scope` has three levels: `sdk` is a developer-platform
-policy page that explicitly covers that SDK (9 entries), `portal` is a
+policy page that explicitly covers that SDK (33 entries), `portal` is a
 vendor's general privacy portal / company-level policy, not an
-SDK-specific page (22 entries), and `none` means not verified yet, link
-left blank (25 entries). `vendor` is the confirmed full company name
+SDK-specific page (27 entries), and `none` means not verified yet, link
+left blank (3 entries). `vendor` is the confirmed full company name
 (brand name in parentheses); where it hasn't been confirmed, the brand
 name is kept, so check the provider entity before filing. `purpose` /
 `data_types` were written entry by entry from each SDK's publicly
@@ -229,6 +230,6 @@ MIT
 
 - [MetaXray](https://github.com/nocoe-ohayo/metaxray) — zero-upload image metadata audit/cleaning, runs locally in your browser, recheck 100→0
 - **cn-sdk-atlas** (this repo) — Chinese Android SDK fingerprint dataset + detection CLI, 63 SDKs
-- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — zero-dependency APK security scanning CLI, 30 rules, SARIF output
-- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 13 Agent Skills that let an AI audit APKs like an Android security researcher
+- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — zero-dependency APK security scanning CLI, 34 rules, SARIF output
+- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 16 Agent Skills that let an AI audit APKs like an Android security researcher
 - [VulnTriage MCP](https://github.com/nocoe-ohayo/vulntriage-mcp) — deterministic vulnerability triage MCP tools: scoring / CVSS / deduplication / Jira drafts

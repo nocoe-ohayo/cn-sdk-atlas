@@ -11,11 +11,13 @@
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from .detector import (
-    _esc, load_dataset, scan_apk_detailed, to_declaration, to_json, to_markdown,
+    _esc, default_dataset_path, load_dataset, scan_apk_detailed,
+    to_declaration, to_json, to_markdown,
 )
 
 _CONF_RANK = {"low": 1, "medium": 2, "high": 3}
@@ -68,15 +70,24 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {apk} not found", file=sys.stderr)
         return 2
     if args.output:
-        # -o 写回输入 APK / 数据集本身等于自毁，以前真能把 APK 覆盖掉
-        out_path = Path(args.output).resolve()
-        protected = [apk.resolve()]
-        if args.data:
-            protected.append(Path(args.data).resolve())
-        if out_path in protected:
-            print(f"error: refusing to overwrite input file {args.output}",
-                  file=sys.stderr)
-            return 2
+        # -o 写回输入 APK / 数据集等于自毁。光比 resolve 后的路径
+        # 不够：硬链接是另一个路径、同一个 inode，照样把 APK 冲掉；
+        # 默认数据集没传 --data 时以前也不在保护名单里。
+        protected = [apk, Path(args.data) if args.data
+                     else default_dataset_path()]
+        for prot in protected:
+            if prot is None:
+                continue
+            same = Path(args.output).resolve() == Path(prot).resolve()
+            if not same:
+                try:
+                    same = os.path.samefile(args.output, prot)
+                except OSError:
+                    same = False  # 输出还不存在，那就不是硬链接
+            if same:
+                print(f"error: refusing to overwrite input file {args.output}",
+                      file=sys.stderr)
+                return 2
     try:
         result = scan_apk_detailed(apk, sdks)
     except Exception as e:  # zip 坏了之类的，别甩 traceback 给用户

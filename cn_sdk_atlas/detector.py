@@ -11,10 +11,11 @@ APK 本质是个 zip。不反编译，只看三处指纹：
    两个问题一起没了。
 2. lib/<abi>/ 下的 .so 文件名——要验 ELF 头，0 字节空文件、
    assets 里塞的假 .so 都不算。
-3. AndroidManifest.xml 字符串池里的 meta-data key 和组件类名
-   （activity/service/receiver/provider 的类名混淆后通常保留，
-   是 dex 被混淆时少有的包名证据）。二进制 AXML 解析字符串池，
-   明文 XML（apktool 解出来的）抽属性值。
+3. AndroidManifest.xml 里 meta-data 的 android:name 和组件类名
+   （activity/service/receiver/provider 的 android:name，混淆后
+   通常保留，是 dex 被混淆时少有的包名证据）。注意只认元素上
+   的属性：字符串池里随便躺个点分字符串（meta-data 的 value、
+   权限名、反射类名常量）不算装了 SDK，以前那样能凑 high。
 
 解压全程流式带上限：zip bomb 的 dex 解压后可以几个 G，
 无上限读进内存 CI 直接 OOM。超限的条目跳过并给 warning，
@@ -35,7 +36,6 @@ from pathlib import Path
 
 _ASCII_STR = re.compile(rb"[\x20-\x7e]{4,}")
 _UTF16_STR = re.compile(rb"(?:[\x20-\x7e]\x00){4,}")
-_DOTTED = re.compile(r"[a-zA-Z_$][\w$]*(\.[a-zA-Z_$][\w$]*)+")
 _DESCRIPTOR = re.compile(r"L[^\s;]+;")
 
 # 解压上限。正常 multidex 单个 dex 很少超 32MiB，64MiB 已经很宽；
@@ -58,8 +58,9 @@ GENERIC_SO = {
     "libnativeloader.so", "liblbs.so",
 }
 
-# 名字太泛的 meta-key：个推的 PUSH_APPID 这种，谁家推送都可能叫这名。
-# 单独命中一个不算数（降 low 候选），几个一起出现才像真集成了。
+# 名字太泛的 meta-key：个推的 PUSH_APPID 这种，谁家推送/自有配置
+# 都可能叫这名。三个一起出现也不算实锤（自有推送配置同样会凑齐
+# APPID+APPKEY+APPSECRET），只靠它们一律 low 候选，包名/.so 说了算。
 GENERIC_META_KEYS = {"PUSH_APPID", "PUSH_APPKEY", "PUSH_APPSECRET"}
 
 # 未知前缀发现时排除的平台/通用开源库前缀：这些谁都可能带，
@@ -174,15 +175,19 @@ _REQUIRED_FIELDS = {
 }
 
 
+def default_dataset_path() -> Path | None:
+    # 仓库里跑的时候 data/ 在上一级；装成包之后走 package data 兜底
+    here = Path(__file__).resolve().parent
+    for cand in (here.parent / "data" / "sdks.json", here / "data" / "sdks.json"):
+        if cand.exists():
+            return cand
+    return None
+
+
 def load_dataset(path: str | Path | None = None) -> list[dict]:
     if path is None:
-        # 仓库里跑的时候 data/ 在上一级；装成包之后走 package data 兜底
-        here = Path(__file__).resolve().parent
-        for cand in (here.parent / "data" / "sdks.json", here / "data" / "sdks.json"):
-            if cand.exists():
-                path = cand
-                break
-        else:
+        path = default_dataset_path()
+        if path is None:
             raise FileNotFoundError("sdks.json not found; pass --data")
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
@@ -298,84 +303,203 @@ def _dex_descriptors(blob: bytes) -> list[str] | None:
     return out
 
 
-def _axml_strings(blob: bytes) -> set[str] | None:
-    """二进制 AndroidManifest.xml 的字符串池。不是 AXML 回 None。
+def _axml_pool(blob, pos, size, header_size):
+    """读一个字符串池 chunk，回 list（坏掉的槽位是 None，保下标）。
 
     以前靠正则扫 utf-16 字符串，长度前缀落在可打印区间时会把
-    前一个字符粘到字符串头上，长类名整串对不上。字符串池
-    本来就有偏移表，照着读就行。
+    前一个字符粘到字符串头上。池子本来有偏移表，照着读就行。
+    池头本身烂了回 None，单条字符串烂了只空那个槽。
+    """
+    if header_size < 28 or size < header_size:
+        return None
+    count, _styles, flags, strings_start = struct.unpack_from(
+        "<IIII", blob, pos + 8)
+    if count > MAX_POOL_STRINGS:
+        return None
+    utf8 = bool(flags & 0x100)
+    offsets_at = pos + header_size
+    if offsets_at + count * 4 > pos + size:
+        return None
+    if strings_start > size:
+        return None
+    out: list = [None] * count
+    for i in range(count):
+        rel = struct.unpack_from("<I", blob, offsets_at + i * 4)[0]
+        p = pos + strings_start + rel
+        if p >= pos + size:
+            continue
+        try:
+            if utf8:
+                # 两个长度（utf16 长、utf8 长），各 1-2 字节，跳过第一个
+                b = blob[p]; p += 1 + (1 if b & 0x80 else 0)
+                b = blob[p]
+                if b & 0x80:
+                    blen = ((b & 0x7F) << 8) | blob[p + 1]
+                    p += 2
+                else:
+                    blen = b
+                    p += 1
+                if blen > 8192 or p + blen > pos + size:
+                    continue
+                out[i] = blob[p:p + blen].decode("utf-8", "replace")
+            else:
+                ln = struct.unpack_from("<H", blob, p)[0]
+                p += 2
+                if ln & 0x8000:
+                    ln = ((ln & 0x7FFF) << 16) | struct.unpack_from(
+                        "<H", blob, p)[0]
+                    p += 2
+                if ln > 8192 or p + ln * 2 > pos + size:
+                    continue
+                out[i] = blob[p:p + ln * 2].decode("utf-16-le", "replace")
+        except (IndexError, struct.error):
+            continue
+    return out
+
+
+# 组件标签：android:name 是类名。application 也算（加固的 StubApp
+# 就挂这），instrumentation 同理。
+_COMPONENT_TAGS = {"activity", "activity-alias", "service", "receiver",
+                   "provider", "application", "instrumentation"}
+
+
+def _resolve_class(name, pkg):
+    # Manifest 里组件名可以写相对的（.PushService / PushService）
+    if name.startswith("."):
+        return pkg + name if pkg else name
+    if "." not in name and pkg:
+        return pkg + "." + name
+    return name
+
+
+def _parse_axml(blob):
+    """二进制 Manifest -> (meta_keys, components, pool, broken) 或 None。
+
+    只认元素属性：meta-data 的 android:name 是 key，组件的
+    android:name 是类名。池子里躺着的其它字符串一概不算。
+    畸形 chunk 跳过接着扫（broken=True），别一烂全烂——以前 JS 版
+    偏移表越界直接抛错，整单扫描陪葬。
     """
     if len(blob) < 8 or blob[:4] != b"\x03\x00\x08\x00":
         return None
+    pool = None
+    meta, comps, pkg = set(), set(), ""
+    saw_el = broken = False
     pos = 8
     while pos + 8 <= len(blob):
-        ctype, header_size, size = struct.unpack_from("<HHI", blob, pos)
-        if size < 8 or pos + size > len(blob):
-            return None
-        if ctype == 0x0001:  # RES_STRING_POOL_TYPE
-            if header_size < 28 or pos + header_size > len(blob):
-                return None
-            count, _styles, flags, strings_start = struct.unpack_from(
-                "<IIII", blob, pos + 8)
-            if count > MAX_POOL_STRINGS:
-                return None
-            utf8 = bool(flags & 0x100)
-            offsets_at = pos + header_size
-            if offsets_at + count * 4 > pos + size:
-                return None
-            out: set[str] = set()
-            for i in range(count):
-                rel = struct.unpack_from("<I", blob, offsets_at + i * 4)[0]
-                p = pos + strings_start + rel
-                if p >= pos + size:
-                    continue
-                try:
-                    if utf8:
-                        # 两个长度（utf16 长、utf8 长），各 1–2 字节
-                        for _ in range(2):
-                            b = blob[p]
-                            p += 1 + (1 if b & 0x80 else 0)
-                        # 上面跳过长度后还得知道字节长，重读一遍
-                        p = pos + strings_start + rel
-                        b = blob[p]; p += 1 + (1 if b & 0x80 else 0)
-                        b = blob[p]
-                        if b & 0x80:
-                            blen = ((b & 0x7F) << 8) | blob[p + 1]
-                            p += 2
+        ctype, hdr, size = struct.unpack_from("<HHI", blob, pos)
+        if size < 8 or hdr < 8 or hdr > size or pos + size > len(blob):
+            broken = True
+            break
+        try:
+            if ctype == 0x0001 and pool is None:  # 字符串池
+                pool = _axml_pool(blob, pos, size, hdr)
+                if pool is None:
+                    broken = True
+            elif ctype == 0x0102 and pool is not None:  # start element
+                saw_el = True
+                if size < 36:
+                    broken = True
+                else:
+                    name_idx = struct.unpack_from("<I", blob, pos + 20)[0]
+                    tag = pool[name_idx] if name_idx < len(pool) else None
+                    astart, asize, acount = struct.unpack_from(
+                        "<HHH", blob, pos + 24)
+                    attrs = {}
+                    for a in range(acount):
+                        ap = pos + 16 + astart + a * max(asize, 20)
+                        if ap + 20 > pos + size:
+                            broken = True
+                            break
+                        ans, aname, araw = struct.unpack_from("<III", blob, ap)
+                        atype = blob[ap + 15]
+                        adata = struct.unpack_from("<I", blob, ap + 16)[0]
+                        # 属性名/值都得落在池子里，越界的当没这属性
+                        if aname >= len(pool) or not pool[aname]:
+                            continue
+                        # android:name 的 ns 是 schemas.android.com 那串；
+                        # 别的 ns 下同名属性（app:name）不算
+                        if ans != 0xFFFFFFFF:
+                            ns = pool[ans] if ans < len(pool) else None
+                            if not ns or "schemas.android.com" not in ns:
+                                continue
+                        if araw != 0xFFFFFFFF and araw < len(pool):
+                            val = pool[araw]
+                        elif atype == 3 and adata < len(pool):  # TYPE_STRING
+                            val = pool[adata]
                         else:
-                            blen = b
-                            p += 1
-                        if blen > 8192 or p + blen > pos + size:
                             continue
-                        out.add(blob[p:p + blen].decode("utf-8", "replace"))
-                    else:
-                        ln = struct.unpack_from("<H", blob, p)[0]
-                        p += 2
-                        if ln & 0x8000:
-                            ln = ((ln & 0x7FFF) << 16) | struct.unpack_from(
-                                "<H", blob, p)[0]
-                            p += 2
-                        if ln > 8192 or p + ln * 2 > pos + size:
-                            continue
-                        out.add(blob[p:p + ln * 2].decode("utf-16-le", "replace"))
-                except (IndexError, struct.error):
-                    continue
-            return out
+                        if val:
+                            attrs[pool[aname]] = val
+                    if tag == "manifest":
+                        pkg = attrs.get("package", pkg)
+                    elif tag == "meta-data" and attrs.get("name"):
+                        meta.add(attrs["name"])
+                    elif tag in _COMPONENT_TAGS:
+                        if attrs.get("name"):
+                            comps.add(attrs["name"])
+                        # activity-alias 真身在 targetActivity
+                        if attrs.get("targetActivity"):
+                            comps.add(attrs["targetActivity"])
+        except (IndexError, struct.error):
+            broken = True  # 这个 chunk 烂了，下一个接着来
         pos += size
-    return None
+    if pool is None:
+        return None
+    comps = {_resolve_class(c, pkg) for c in comps}
+    return meta, comps, {s for s in pool if s}, broken or not saw_el
 
 
-def _manifest_strings(blob: bytes) -> set[str]:
-    axml = _axml_strings(blob)
-    if axml is not None:
-        return axml
-    text = blob[:4096].decode("utf-8", "ignore")
+def _manifest_info(blob, warnings):
+    """Manifest -> (meta_keys, component 类名集)。
+
+    解析不了就退回字符串扫描找 meta-key（medium 证据），但组件
+    类名不认了——任意点分字符串凑 high 就是这么来的。退回时
+    给 warning，别静默。
+    """
+    if not blob:
+        return set(), set()
+    parsed = _parse_axml(blob)
+    if parsed is not None:
+        meta, comps, pool, broken = parsed
+        if broken:
+            warnings.append(
+                "AndroidManifest.xml 结构畸形/不完整（无元素或 chunk 损坏），"
+                "meta-key/组件证据可能漏报。malformed manifest")
+            if not meta and not comps:
+                return pool, set()  # 只剩池子，key 还能捞，类名不算
+        return meta, comps
+    if blob[:4] == b"\x03\x00\x08\x00":
+        warnings.append(
+            "AndroidManifest.xml 是畸形 AXML，解析失败，退回字符串扫描，"
+            "meta-key 可能漏报、组件类名不计证据。malformed manifest")
+        return _strings(blob), set()
+    text = blob.decode("utf-8", "replace")
     if "<" in text and "manifest" in text:
-        # apktool 解出来的明文 XML：抽属性值（组件类名、meta-data
-        # name 都在属性里），别把整份文本当字符串池乱扫
-        full = blob.decode("utf-8", "replace")
-        return set(re.findall(r'="([^"]{1,512})"', full))
-    return _strings(blob)
+        # apktool 的明文 XML：只抽 meta-data/组件标签的 name 属性，
+        # 别的属性值（value 里写个类名）不算
+        pkg_m = re.search(r"""<manifest\b[^>]*\bpackage\s*=\s*["']([^"']*)["']""", text)
+        pkg = pkg_m.group(1) if pkg_m else ""
+        meta, comps = set(), set()
+        for m in re.finditer(
+                r"<(meta-data|activity-alias|activity|service|receiver|"
+                r"provider|application|instrumentation)\b([^>]*)>", text):
+            nm = re.search(r"""(?:android:)?name\s*=\s*["']([^"']{1,512})["']""",
+                           m.group(2))
+            if nm and m.group(1) == "meta-data":
+                meta.add(nm.group(1))
+            elif nm:
+                comps.add(_resolve_class(nm.group(1), pkg))
+            ta = re.search(
+                r"""(?:android:)?targetActivity\s*=\s*["']([^"']{1,512})["']""",
+                m.group(2))
+            if ta:
+                comps.add(_resolve_class(ta.group(1), pkg))
+        return meta, comps
+    warnings.append(
+        "AndroidManifest.xml 无法解析（既不是 AXML 也不是明文 XML），"
+        "退回字符串扫描，meta-key 可能漏报。unparseable manifest")
+    return _strings(blob), set()
 
 
 def _is_elf(blob: bytes, abi: str) -> bool:
@@ -396,40 +520,70 @@ def _is_elf(blob: bytes, abi: str) -> bool:
 def _unknown_prefixes(descriptors: list[str], sdks: list[dict]) -> list[dict]:
     """发现数据集未收录的包前缀候选。
 
-    dex 类型表里成片出现（>=3 个类）、不属于已知 SDK 前缀、也不是
-    平台/通用开源库（GENERIC_PREFIXES）、包名段不像混淆短名的，
-    按前三段包名分组报为候选。启发式而已：App 自有代码和没排掉
-    的开源库也会混进来，所以只叫「候选」，要人工确认它到底是
-    哪个 SDK（或不是 SDK）再反馈/申报。按类数降序，最多 20 个。
+    dex 里成片出现（>=3 个类）、非已知 SDK、非平台/通用库、包名段
+    不像混淆短名的，按前三段分组。启发式而已，自有代码也会混进来，
+    只叫「候选」。按类数降序，最多 20 个。
+
+    坑：分组只有三段，已知前缀常有四段（com.amap.api.maps），
+    组 com.amap.api 是它的父包。以前只排「组在已知前缀下面」，
+    高德/穿山甲（com.bytedance.sdk）/支付宝（com.alipay.android）/
+    腾讯云（com.tencent.qcloud）全被报成未知。父包也算已知家族，
+    两个方向都排。代价：同父包下真出了新 SDK 会被吞，认了——
+    把已知 SDK 报成未知更误导。
     """
-    known = [p for sdk in sdks for p in sdk.get("package_prefixes", [])]
-    groups: dict[str, set[str]] = {}
+    known = {p for sdk in sdks for p in sdk.get("package_prefixes", [])}
+    # 已知前缀的全部祖先：组落在里面 = 已知家族的父包/本身
+    known_anc = set()
+    for k in known:
+        segs = k.split(".")
+        for i in range(1, len(segs) + 1):
+            known_anc.add(".".join(segs[:i]))
+    generic = {g.rstrip(".") for g in GENERIC_PREFIXES}
+
+    def keep(group):
+        segs = group.split(".")
+        # 混淆包名段是 a/b/c1 这种短名；首段 cn/com 本来就短，不算
+        if any(re.fullmatch(r"[a-z]{1,2}\d*", s) for s in segs[1:]):
+            return False
+        # 组或组的任一祖先命中已知/通用 = 不报（祖先命中即组在它下面）
+        for i in range(1, len(segs) + 1):
+            anc = ".".join(segs[:i])
+            if anc in generic:
+                return False
+            if anc in known:
+                return False
+        return group not in known_anc
+
+    # 先按组过滤再计数：以前每个类都拿 ~130 条前缀逐个 startswith，
+    # 6 万个类的 dex 光这步就一秒多。组判定缓存一下，类只管数数。
+    verdict: dict[str, bool] = {}
+    groups: dict[str, list] = {}  # group -> [类数, 样例(留最小3个)]
     for d in descriptors:
         parts = d.split("/")
         if len(parts) < 3:
             continue  # 包名至少两段（com.vendor.Class）
-        pkg = parts[:-1]
-        group = ".".join(pkg[:3])
-        segs = group.split(".")
-        # 混淆包名段是 a/b/c1 这种短名；首段 cn/com 本来就短，不算
-        if any(re.fullmatch(r"[a-z]{1,2}\d*", seg) for seg in segs[1:]):
+        group = ".".join(parts[:3]) if len(parts) > 3 else ".".join(parts[:-1])
+        ok = verdict.get(group)
+        if ok is None:
+            ok = verdict[group] = keep(group)
+        if not ok:
             continue
-        if any(group == g or group.startswith(g + ".") if not g.endswith(".")
-               else group.startswith(g) for g in GENERIC_PREFIXES):
-            continue
-        if any(group == k or group.startswith(k + ".") for k in known):
-            continue
-        # 两段组（如 com.tencent）是已知 SDK 的父包，类直接挂在
-        # 父包下说明不了是新 SDK，跳过；三段未知组才报。
-        if len(segs) < 3 and any(k.startswith(group + ".") for k in known):
-            continue
-        groups.setdefault(group, set()).add(d.replace("/", "."))
-    out = [{"prefix": g, "class_count": len(classes),
-            "sample_classes": sorted(classes)[:3]}
-           for g, classes in groups.items() if len(classes) >= 3]
+        ent = groups.get(group)
+        if ent is None:
+            ent = groups[group] = [0, []]
+        ent[0] += 1
+        dotted = d.replace("/", ".")
+        samples = ent[1]
+        if len(samples) < 3:
+            samples.append(dotted)
+            samples.sort()
+        elif dotted < samples[-1]:
+            samples[-1] = dotted
+            samples.sort()
+    out = [{"prefix": g, "class_count": n, "sample_classes": samples}
+           for g, (n, samples) in groups.items() if n >= 3]
     out.sort(key=lambda c: (-c["class_count"], c["prefix"]))
     return out[:20]
-
 
 def unknown_issue_body(candidates: list[dict]) -> str:
     """未知前缀反馈 issue 的正文模板（预填候选，人工补 SDK 信息）。"""
@@ -471,9 +625,12 @@ def unknown_issue_url(candidates: list[dict]) -> str:
 def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
     warnings: list[str] = []
     descriptors: list[str] = []
-    manifest_strings: set[str] = set()
+    meta_keys: set[str] = set()
+    components: set[str] = set()
     so_files: set[str] = set()
     budget = [0]
+    dex_seen = manifest_seen = False
+    names = []
 
     with zipfile.ZipFile(apk_path) as zf:
         infos = zf.infolist()
@@ -483,8 +640,14 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
         seen: set[str] = set()
         for info in infos:
             name = info.filename
+            names.append(name)
             if name in seen:
-                continue  # 重复条目只认第一份，和安装器行为对齐
+                # 重复条目只认第一份；dex/manifest 重复多半是塞假货，
+                # 别静默吞了
+                if name == "AndroidManifest.xml" or re.fullmatch(
+                        r"classes\d*\.dex", name):
+                    warnings.append(f"重复条目 {name}，只扫第一份。")
+                continue
             seen.add(name)
             parts = name.split("/")
             base = parts[-1]
@@ -502,6 +665,7 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
                 else:
                     warnings.append(f"{name} 不是合法 ELF（空文件或伪造），不计为证据。")
             elif len(parts) == 1 and re.fullmatch(r"classes\d*\.dex", base):
+                dex_seen = True
                 blob = _read_capped(zf, info, MAX_DEX_BYTES, budget, warnings)
                 if blob is None:
                     continue
@@ -513,30 +677,61 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
                 else:
                     descriptors.extend(descs)
             elif name == "AndroidManifest.xml":
+                manifest_seen = True
                 blob = _read_capped(zf, info, MAX_MANIFEST_BYTES, budget, warnings)
                 if blob is not None:
-                    manifest_strings |= _manifest_strings(blob)
+                    if not blob:
+                        warnings.append(
+                            "AndroidManifest.xml 为空，meta-key/组件类名"
+                            "无法检测，结果可能不完整。empty manifest")
+                    mk, comps = _manifest_info(blob, warnings)
+                    meta_keys |= mk
+                    components |= comps
 
-    # Manifest 组件类名（点分全限定名）。混淆后组件名通常保留，
-    # dex 包名全灭时这是最后的包名证据。裸包名不算，必须带类名段。
-    dotted = [s for s in manifest_strings if _DOTTED.fullmatch(s)]
+    # 没 dex / 没 manifest / 拿 AAB 当 APK 扫，以前全是静默「未检测到」，
+    # 拿着空清单去申报最坑。缺啥喊啥。
+    if any(n.startswith("base/dex/") or n.startswith("base/manifest/")
+           or n == "BundleConfig.pb" for n in names):
+        warnings.append(
+            "看起来是 AAB（base/dex、base/manifest 结构）不是 APK，"
+            "根目录下没有可扫的 dex/manifest；请用 bundletool 生成的 "
+            "universal APK 再扫。looks like an AAB, not an APK")
+    if not dex_seen:
+        warnings.append(
+            "未找到 classes*.dex：包名指纹无法检测，结果可能不完整"
+            "（无 dex 的 split 包/AAB/加固壳都会这样）。no dex found")
+    if not manifest_seen:
+        warnings.append(
+            "未找到 AndroidManifest.xml：meta-key/组件类名无法检测，"
+            "结果可能不完整。no manifest found")
+
+    descriptors = list(dict.fromkeys(descriptors))  # multidex 重复类去重
+
+    # 包名命中按前两段分桶：以前 ~90 条前缀 × 全部类逐个扫，
+    # 大 dex 直接秒级。桶里通常没几个类。
+    by2: dict[str, list[str]] = {}
+    for d in descriptors:
+        by2.setdefault("/".join(d.split("/", 2)[:2]), []).append(d)
 
     def package_hit(prefix: str) -> bool:
         slash = prefix.replace(".", "/")
-        for d in descriptors:
-            if d == slash or d.startswith(slash + "/") or d.startswith(slash + "$"):
-                return True
-        return False
+        # 桶不存在 = 没有这个前两段的类，直接没命中；只有一段的
+        # 前缀（数据集里没有，自定义才有）才回退全表
+        bucket = by2.get("/".join(slash.split("/")[:2]), ()) \
+            if "/" in slash else descriptors
+        return any(d == slash or d.startswith(slash + "/")
+                   or d.startswith(slash + "$") for d in bucket)
+
+    # 组件类名建祖先集查前缀。application 类名恰好等于前缀
+    # （com.stub.StubApp 这种）也算实锤，所以全名一并收。
+    comp_anc = set()
+    for c in components:
+        segs = c.replace("$", ".").split(".")
+        for i in range(1, len(segs) + 1):
+            comp_anc.add(".".join(segs[:i]))
 
     def manifest_hit(prefix: str) -> bool:
-        for s in dotted:
-            if s.startswith(prefix + "."):
-                rest = s[len(prefix) + 1:].split(".")
-                # 类名段大写开头（api.JPushInterface、message.XxxReceiver
-                # 都算）；全小写多半是包名/域名之类的字符串，不算组件
-                if any(seg[:1].isupper() for seg in rest):
-                    return True
-        return False
+        return prefix in comp_anc
 
     matches: list[Match] = []
     for sdk in sdks:
@@ -555,7 +750,7 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
                     continue
                 evidence.append(f"so:{hit}")
         for key in sdk.get("meta_data_keys", []):
-            if key in manifest_strings:
+            if key in meta_keys:
                 evidence.append(f"meta:{key}")
         if evidence:
             matches.append(Match(sdk=sdk, evidence=evidence))
@@ -564,14 +759,15 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
     # 同厂商 SDK 常共用一个 key（UMENG_APPKEY 统计/推送都用、
     # JPUSH_APPKEY 极光三兄弟共用、百度/高德地图定位共用）。
     # 规则：
-    #  * 独有 key 命中（JPUSH_CHANNEL 只有极光推送有）= 本人实锤，
-    #    兄弟只靠共用 key 的直接滤掉；
-    #  * 包名/组件类名实锤的兄弟同理滤掉只靠共用 key 的；
+    #  * 独有 key/包名实锤了一个兄弟，只靠共用 key 的另一个降 low
+    #    候选——以前直接滤掉，真实共存（统计+推送都装、推送 dex
+    #    被混淆只剩 key）会被误杀。降级不删除，申报表隔离展示；
     #  * 兄弟只有 .so 实锤时，共用 key 那条降 low 候选不进申报表
     #    （百度地图靠 .so 命中，百度定位只命中共用 key 以前是
     #    medium 直接进正式清单，多报位置/Wi-Fi 数据类型）；
     #  * 全家都只有共用 key 时整组标 low 候选，让人核对；
-    #  * 名字太泛的 key（PUSH_APPID）单独命中降 low。
+    #  * 名字太泛的 key（PUSH_APPID，个推那套）只靠它命中一律 low，
+    #    凑齐三个也不行。
     key_owners = Counter(k for s in sdks for k in s.get("meta_data_keys", []))
 
     def hit_keys(m: Match) -> set[str]:
@@ -593,22 +789,22 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
         elif "so" in kinds:
             so_keys |= set(m.sdk.get("meta_data_keys", []))
 
-    kept: list[Match] = []
     for m in matches:
         if meta_only(m) and not has_unique_key(m):
             keys = hit_keys(m)
-            if keys and keys <= strong_keys:
-                continue  # 兄弟已实锤，这条只是共用 key 的影子
-            if keys and keys <= (strong_keys | so_keys):
-                m.evidence.append(
-                    f"meta-shared:{','.join(sorted(keys))} "
-                    f"(sibling confirmed by .so only, verify manually)")
-            elif keys and keys <= GENERIC_META_KEYS and len(keys) < 2:
-                m.evidence.append(
-                    f"meta-shared:{','.join(sorted(keys))} "
-                    f"(generic key name, verify manually)")
-        kept.append(m)
-    matches = kept
+            if not keys:
+                continue
+            if keys <= GENERIC_META_KEYS:
+                note = "generic key name, verify manually"
+            elif keys <= strong_keys:
+                note = ("sibling confirmed, shared key only - "
+                        "may or may not be installed, verify manually")
+            elif keys <= (strong_keys | so_keys):
+                note = "sibling confirmed by .so only, verify manually"
+            else:
+                continue  # 全家只有共用 key，下面整组标
+            m.evidence.append(
+                f"meta-shared:{','.join(sorted(keys))} ({note})")
 
     # 全家都只有共用 key 证据时整组标候选
     ambiguous = [m for m in matches if meta_only(m) and not has_unique_key(m)
@@ -655,9 +851,14 @@ _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def _esc(text: str) -> str:
-    # 表格注入：字段/文件名里塞换行能伪造整行申报记录，塞 | 能劈表，
-    # ANSI 转义能让终端变色/伪造 CI 日志。全部压成空格再转义竖线。
-    return _CTRL.sub(" ", str(text)).replace("|", "\\|")
+    # 注入面一锅端：换行伪造申报行、| 劈表、ANSI 伪造 CI 日志，
+    # 还有 Markdown 链接——[点我](https://evil) 塞进厂商名/文件名/
+    # 隐私链接栏，渲染出来就是个真链接，<img onerror> 同理。
+    # 反斜杠先转义，免得 \[ 这种把后面的转义顶掉。
+    s = _CTRL.sub(" ", str(text)).replace("\\", "\\\\")
+    for ch in "|[]<>`":
+        s = s.replace(ch, "\\" + ch)
+    return s
 
 
 def _warnings_of(matches, warnings) -> list[str]:

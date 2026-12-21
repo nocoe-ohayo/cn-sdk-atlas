@@ -67,13 +67,18 @@ class TestScan(unittest.TestCase):
         self.assertNotIn("baidu-location", ids)
 
     def test_shared_meta_key_no_false_positive(self):
-        # 装了友盟统计（包名+UMENG_APPKEY），不该把友盟推送也报出来
+        # 装了友盟统计（包名+UMENG_APPKEY）：友盟推送只靠共用 key，
+        # 不能当确认的报，但也不能直接滤掉——真共存时推送 dex 被
+        # 混淆就只剩这个 key。降 low 候选隔离展示。
         matches = self.scan(
             descriptors=["Lcom/umeng/analytics/MobclickAgent;"],
             manifest=build_axml(["UMENG_APPKEY"]))
-        ids = {m.sdk["id"] for m in matches}
-        self.assertIn("umeng-analytics", ids)
-        self.assertNotIn("umeng-push", ids)
+        by_id = {m.sdk["id"]: m for m in matches}
+        self.assertEqual(by_id["umeng-analytics"].confidence, "high")
+        self.assertEqual(by_id["umeng-push"].confidence, "low")
+        decl = to_declaration(matches, "app.apk")
+        main, _, _tail = decl.partition("待人工确认")
+        self.assertNotIn("友盟推送", main)
 
     def test_libsqlite_alone_is_not_rongcloud(self):
         matches = self.scan(sos=["libsqlite.so"])
@@ -96,14 +101,13 @@ class TestScan(unittest.TestCase):
         self.assertIn("umeng-push", ids)
 
     def test_unique_meta_key_disambiguates_siblings(self):
-        # JPUSH_CHANNEL 只有极光推送有：推送实锤，统计/认证别跟着报
+        # JPUSH_CHANNEL 只有极光推送有：推送实锤；统计/认证只靠共用
+        # key 降 low 候选（可能真共存，别直接滤没了）
         matches = self.scan(manifest=build_axml(["JPUSH_APPKEY", "JPUSH_CHANNEL"]))
-        ids = {m.sdk["id"] for m in matches}
-        self.assertIn("jpush", ids)
-        self.assertNotIn("janalytics", ids)
-        self.assertNotIn("jiguang-verify", ids)
         by_id = {m.sdk["id"]: m for m in matches}
         self.assertEqual(by_id["jpush"].confidence, "medium")
+        self.assertEqual(by_id["janalytics"].confidence, "low")
+        self.assertEqual(by_id["jiguang-verify"].confidence, "low")
 
     def test_so_confirmed_sibling_demotes_shared_key(self):
         # 百度地图靠 .so 实锤 + 共用 key：百度定位只靠共用 key，
@@ -124,11 +128,11 @@ class TestScan(unittest.TestCase):
         matches = self.scan(manifest=build_axml(["PUSH_APPID"]))
         by_id = {m.sdk["id"]: m for m in matches}
         self.assertEqual(by_id["getui"].confidence, "low")
-        # 三个泛名 key 一起出现就像真集成了
+        # 三个泛名 key 凑齐也不行：自有推送配置一样会这么起名
         matches = self.scan(manifest=build_axml(
             ["PUSH_APPID", "PUSH_APPKEY", "PUSH_APPSECRET"]))
         by_id = {m.sdk["id"]: m for m in matches}
-        self.assertEqual(by_id["getui"].confidence, "medium")
+        self.assertEqual(by_id["getui"].confidence, "low")
 
     def test_manifest_component_class_scan(self):
         # dex 混淆了，但 Manifest 组件类名还在（utf8 池 + 长类名）

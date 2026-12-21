@@ -48,7 +48,8 @@ class TestDemoJs(unittest.TestCase):
             sos=["libBaiduMapSDK_base.so"])
         self.assertIn("umeng-analytics", r["ids"])
         self.assertIn("bugly", r["ids"])
-        self.assertNotIn("umeng-push", r["ids"])       # 共用 key 影子滤掉
+        # 共用 key 的兄弟降 low 候选，不删除（真实共存别误杀）
+        self.assertEqual(r["conf"]["umeng-push"], "low")
         self.assertEqual(r["conf"]["baidu-map"], "high")       # so+meta
         self.assertEqual(r["conf"]["baidu-location"], "low")   # 共用 key 候选
         self.assertEqual(r["unknown"], [])  # 已知/平台前缀不报候选

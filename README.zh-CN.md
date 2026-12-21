@@ -114,8 +114,9 @@ APK 本质是个 zip，不需要反编译：
   扫字符串，真实 dex 的长度前缀还会把标志性类名粘连漏报。
 - `lib/<abi>/` 下看 `.so` 文件名，并验 ELF 头（0 字节空文件、
   assets 里塞的假 .so 不算）。
-- `AndroidManifest.xml` 解析字符串池（utf-8 / utf-16），找 meta-data
-  key 和组件类名——组件名混淆后通常保留，是 dex 包名全灭时的兜底。
+- `AndroidManifest.xml` 只认 meta-data 和组件元素（activity/service/
+  receiver/provider）的 `android:name` 属性，字符串池里躺着的点分
+  字符串不算证据。组件名混淆后通常保留，是 dex 包名全灭时的兜底。
 
 解压全程流式带上限（单 dex 64MiB、总计 256MiB），zip bomb 跳过并
 警告，不会把 CI 撑爆。每条结果带 evidence 和 confidence，置信度
@@ -124,8 +125,8 @@ APK 本质是个 zip，不需要反编译：
 high 冒充包名实锤。同厂商共用 meta-key（友盟统计/推送共用
 `UMENG_APPKEY`、极光三兄弟共用 `JPUSH_APPKEY`、百度/高德地图定位
 共用 key）做了消歧：独有 key（如 `JPUSH_CHANNEL`）或包名实锤后，
-只靠共用 key 的兄弟滤掉；兄弟只有 .so 实锤时降为低置信候选，
-不进申报正式清单。dex 类名大面积混淆时会明确警告——26/63 个 SDK
+只靠共用 key 的兄弟降为低置信候选（不直接删，真实共存时它 dex
+被混淆就只剩 key），不进申报正式清单。dex 类名大面积混淆时会明确警告——26/63 个 SDK
 只有包名指纹，混淆后整片漏报，「未检测到」不等于没集成。
 
 dex 里成片出现（≥3 个类）但数据集里没有、也不是平台/通用库或混淆
@@ -197,6 +198,6 @@ MIT
 
 - [MetaXray](https://github.com/nocoe-ohayo/metaxray) — 零上传图片元数据审计/清洗，浏览器本地跑，复查 100→0
 - **cn-sdk-atlas**（本仓库）— 国产 Android SDK 指纹库 + 检测 CLI，63 个 SDK
-- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — 零依赖 APK 安全扫描 CLI，30 条规则，SARIF 输出
-- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 13 个 Agent Skills，让 AI 像 Android 安全研究员一样审计 APK
+- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — 零依赖 APK 安全扫描 CLI，34 条规则，SARIF 输出
+- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 16 个 Agent Skills，让 AI 像 Android 安全研究员一样审计 APK
 - [VulnTriage MCP](https://github.com/nocoe-ohayo/vulntriage-mcp) — 确定性漏洞分级 MCP 工具：评分/CVSS/查重/Jira 草稿
