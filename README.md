@@ -7,6 +7,12 @@ An open fingerprint dataset of Chinese Android SDKs, plus a tiny APK scanner.
 [![tests](https://github.com/nocoe-ohayo/cn-sdk-atlas/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/cn-sdk-atlas/actions/workflows/test.yml)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
+**▶ [Try the live demo](https://nocoe-ohayo.github.io/cn-sdk-atlas/)** —
+drag an APK in and scan it locally in your browser, zero upload, then
+export the declaration form (Markdown download / TSV copy-paste).
+
+![cn-sdk-atlas browser demo (Chinese UI) scanning a sample APK](assets/screenshot.png)
+
 ## Why
 
 Filing a Chinese app-store privacy declaration means listing every
@@ -32,15 +38,25 @@ cd cn-sdk-atlas
 python3 -m cn_sdk_atlas scan your-app.apk
 ```
 
-The output looks like this (run against a test APK stuffed with a few SDKs):
+The output looks like this (actual output, run against a test APK
+stuffed with a few SDKs — SDK names and vendors come from the dataset,
+so they're in Chinese):
 
-| SDK | Vendor | Category | Confidence | Evidence | Data types |
+```markdown
+## SDK scan: your-app.apk
+
+Detected 5 SDK(s). / 共检测到 5 个 SDK。
+
+| SDK | Vendor / 厂商 | Category / 类别 | Confidence | Evidence / 证据 | Data types / 数据类型 |
 |---|---|---|---|---|---|
-| Pangle / CSJ Ads | ByteDance | ads | high | package:com.bytedance.sdk.openadsdk, so:libpanglearmor.so | device_id, ad_id, location, app_list |
-| Umeng Analytics | Umeng Tongxin (Beijing) Technology Co., Ltd. (Umeng+) | analytics | high | package:com.umeng.analytics, meta:UMENG_APPKEY | device_id, app_usage, network |
-| Tencent Bugly | Shenzhen Tencent Computer Systems Co., Ltd. (Tencent) | crash | high | package:com.tencent.bugly, so:libBugly.so | device_id, crash_log, device_model |
-| AMap Location SDK | AutoNavi Software Co., Ltd. (AMap) | map | high | package:com.amap.api.location | location, device_id, wifi_info, cell_info |
-| JPush | Shenzhen Hexun Huagu Information Technology Co., Ltd. (Jiguang) | push | high | package:cn.jpush.android, meta:JPUSH_APPKEY | device_id, push_token, network |
+| 穿山甲 (Pangle / CSJ Ads) | 字节跳动 | ads | high | package:com.bytedance.sdk.openadsdk, so:libpanglearmor.so | device_id, ad_id, location, app_list |
+| 友盟统计 (Umeng Analytics) | 友盟同欣（北京）科技有限公司（友盟+） | analytics | high | package:com.umeng.analytics, meta:UMENG_APPKEY | device_id, app_usage, network |
+| Bugly 崩溃 (Tencent Bugly) | 深圳市腾讯计算机系统有限公司（腾讯） | crash | high | package:com.tencent.bugly, so:libBugly.so | device_id, crash_log, device_model |
+| 高德定位 (AMap Location SDK) | 高德软件有限公司（高德） | map | high | package:com.amap.api.location | location, device_id, wifi_info, cell_info |
+| 极光推送 (JPush) | 深圳市和讯华谷信息技术有限公司（极光） | push | high | package:cn.jpush.android, meta:JPUSH_APPKEY | device_id, push_token, network |
+
+> Fingerprint match only — verify before filing store privacy declarations. 指纹匹配仅供参考，申报前请人工核对。
+```
 
 Other ways to use it:
 
@@ -53,10 +69,14 @@ python3 -m cn_sdk_atlas list                          # what's in the dataset
 ```
 
 Don't want to install Python? There's a browser version:
-[`docs/index.html`](docs/index.html) — drag an APK in and scan it
-locally, zero upload (once GitHub Pages is enabled, that's the online
-demo). Same rules and same dataset as the CLI; tests keep the two in
-sync.
+**[nocoe-ohayo.github.io/cn-sdk-atlas](https://nocoe-ohayo.github.io/cn-sdk-atlas/)**
+(source in [`docs/index.html`](docs/index.html)) — drag an APK in and
+scan it locally, zero upload. The scan result can be exported as the
+five-column declaration form right there: download it as Markdown, or
+copy TSV and paste it into Excel / an online sheet, with
+low-confidence candidates kept in their own section — same output as
+the CLI's `--format declaration`. Same rules and same dataset as the
+CLI; tests keep the two in sync.
 
 Exit codes: `0` normal / `--fail-on` not triggered, `1` `--fail-on`
 triggered, `2` argument, file or dataset error.

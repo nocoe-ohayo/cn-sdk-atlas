@@ -345,6 +345,141 @@ async function scanApk(buf, sdks) {
   return { matches, warnings };
 }
 
+// ---- 申报表导出（和 CLI --format declaration 同一套规则） ----
+// 工信部/应用商店申报表五栏：SDK 名称 / 提供方 / 使用目的 /
+// 收集个人信息类型 / 隐私政策链接，外加检测置信度一栏。
+// 低置信候选单独隔离一节，不混进正式清单。
+
+const DATA_TYPE_ZH = {
+  device_id: "设备标识信息",
+  ad_id: "广告标识信息",
+  location: "位置信息",
+  app_list: "应用列表信息",
+  app_usage: "应用使用信息",
+  network: "网络信息",
+  push_token: "推送标识信息",
+  social_account: "社交账号信息",
+  payment: "支付信息",
+  crash_log: "崩溃日志",
+  device_model: "设备型号",
+  browsing: "浏览信息",
+  wifi_info: "Wi-Fi 信息",
+  cell_info: "基站信息",
+  chat_content: "聊天内容",
+  audio: "语音信息",
+  video: "视频信息",
+  files: "文件信息",
+  behavior: "行为信息",
+  phone_number: "手机号码",
+  account: "账号信息",
+};
+
+const DECLARATION_HEADER = ["SDK 名称", "提供方", "使用目的",
+  "收集个人信息类型", "隐私政策链接", "检测置信度"];
+
+function escCell(text) {
+  // 和 Python 版 _esc 一致：控制字符压成空格（换行伪造不了申报行），
+  // 竖线转义（劈不了表）。
+  return String(text).replace(/[\x00-\x1f\x7f]/g, " ").replace(/\|/g, "\\|");
+}
+
+function privacyCell(sdk) {
+  // scope=sdk 才是明确覆盖该 SDK 的政策页；portal 只是厂商通用门户，
+  // 必须标注不能冒充专属页；没核实的标待补充。老数据没 scope 按 portal。
+  const url = sdk.privacy_url || "";
+  if (!url) return "待补充（请填官方隐私政策链接）";
+  if ((sdk.privacy_url_scope || "portal") === "sdk") return url;
+  return url + "（厂商隐私门户，非 SDK 专属页，请核对）";
+}
+
+function declarationRow(m) {
+  const s = m.sdk;
+  const types = (s.data_types || []).map((t) => DATA_TYPE_ZH[t] || t).join("、");
+  return [s.name_zh, s.vendor, s.purpose || "待补充", types,
+          privacyCell(s), confidenceLabel(m.evidence)];
+}
+
+function splitByConfidence(matches) {
+  return {
+    confirmed: matches.filter((m) => confidenceOf(m.evidence) !== "low"),
+    candidates: matches.filter((m) => confidenceOf(m.evidence) === "low"),
+  };
+}
+
+// Markdown 版：与 Python to_declaration 逐行一致，测试拿两边输出对拍。
+function toDeclaration(matches, apkName, warnings) {
+  const lines = [];
+  lines.push("## " + (apkName
+    ? "第三方 SDK 申报清单：" + escCell(apkName) : "第三方 SDK 申报清单"));
+  lines.push("");
+  const { confirmed, candidates } = splitByConfidence(matches);
+  if (!confirmed.length) {
+    lines.push("未检测到可确认的第三方 SDK。");
+    lines.push("");
+    lines.push("> 注意：21/56 个 SDK 只有包名指纹，APK 若已混淆/加固会整片"
+      + "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。");
+    lines.push("");
+  } else {
+    lines.push("| " + DECLARATION_HEADER.join(" | ") + " |");
+    lines.push("|---|---|---|---|---|---|");
+    for (const m of confirmed)
+      lines.push("| " + declarationRow(m).map(escCell).join(" | ") + " |");
+    lines.push("");
+  }
+  if (candidates.length) {
+    lines.push("### 待人工确认（低置信候选，勿直接申报）");
+    lines.push("");
+    lines.push("以下 SDK 仅命中共用 meta-data key，无法区分实际集成的是哪一个，"
+      + "请结合项目依赖人工确认后再决定是否申报：");
+    lines.push("");
+    for (const m of candidates)
+      lines.push("- " + escCell(m.sdk.name_zh) + "（" + escCell(m.sdk.vendor)
+        + "）— 置信度 " + escCell(confidenceLabel(m.evidence)));
+    lines.push("");
+  }
+  if (matches.some((m) => m.sdk.category === "hardening"))
+    lines.push("> ⚠️ 检测到加固：dex 可能已加密，只靠包名识别的 SDK 会漏报，"
+      + "合规申报请扫加固前的包。");
+  if (confirmed.some((m) => confidenceOf(m.evidence) === "medium"))
+    lines.push("> medium 行仅凭 .so/meta-key 命中，未见包名证据，"
+      + "申报前请结合项目依赖确认确实集成了该 SDK。");
+  if (confirmed.some((m) => m.sdk.privacy_url
+      && (m.sdk.privacy_url_scope || "portal") !== "sdk"))
+    lines.push("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
+      + "申报前请换成该 SDK 官方政策页链接。");
+  for (const w of warnings || []) lines.push("> ⚠️ " + escCell(w));
+  lines.push("> 本清单由指纹匹配自动生成，申报前请逐项人工核对 SDK 名称、"
+    + "使用目的与隐私政策链接，并按实际集成版本调整。");
+  lines.push("");
+  return lines.join("\n");
+}
+
+function tsvCell(text) {
+  // TSV 里 tab/换行能伪造整行，先压成空格；以 = + - @ 开头的格子
+  // 粘进 Excel 会被当公式，加个单引号掐掉（CSV/TSV 公式注入）。
+  const s = String(text).replace(/[\x00-\x1f\x7f]/g, " ");
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+// TSV 版：直接粘进 Excel/在线表格。正式清单在前，低置信候选
+// 空一行隔离在后、重复表头，行内容和正式清单同为六栏，
+// 确认完哪行是真的整行剪上去就行。
+function declarationTsv(matches) {
+  const { confirmed, candidates } = splitByConfidence(matches);
+  const row = (cells) => cells.map(tsvCell).join("\t");
+  const lines = [row(DECLARATION_HEADER)];
+  for (const m of confirmed) lines.push(row(declarationRow(m)));
+  if (candidates.length) {
+    lines.push("");
+    lines.push("待人工确认（低置信候选，勿直接申报）");
+    lines.push(row(DECLARATION_HEADER));
+    for (const m of candidates) lines.push(row(declarationRow(m)));
+  }
+  return lines.join("\n") + "\n";
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { scanApk, dexDescriptors, axmlStrings, parseZip };
+  module.exports = { scanApk, dexDescriptors, axmlStrings, parseZip,
+                     toDeclaration, declarationTsv, declarationRow,
+                     DECLARATION_HEADER };
 }

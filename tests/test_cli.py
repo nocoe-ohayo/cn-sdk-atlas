@@ -1,8 +1,10 @@
 import json
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import cn_sdk_atlas
 from cn_sdk_atlas.cli import main
 from tests.apkutil import build_axml, make_apk
 
@@ -55,6 +57,17 @@ class TestCli(unittest.TestCase):
 
     def test_missing_apk_exit_2(self):
         self.assertEqual(main(["scan", "/nonexistent/app.apk"]), 2)
+
+
+class TestVersion(unittest.TestCase):
+    def test_pyproject_version_matches_package(self):
+        # pyproject 和 __init__ 各写一份版本号，漂移过一次（0.1.0 vs
+        # 0.2.0），钉住别再分家
+        pyproject = (Path(__file__).resolve().parent.parent
+                     / "pyproject.toml").read_text(encoding="utf-8")
+        m = re.search(r'^version = "([^"]+)"', pyproject, re.M)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), cn_sdk_atlas.__version__)
 
 
 if __name__ == "__main__":

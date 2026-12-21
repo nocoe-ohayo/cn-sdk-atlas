@@ -8,6 +8,12 @@ An open fingerprint dataset of Chinese Android SDKs, plus a tiny APK scanner.
 [![tests](https://github.com/nocoe-ohayo/cn-sdk-atlas/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/cn-sdk-atlas/actions/workflows/test.yml)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
+**▶ [在线 demo](https://nocoe-ohayo.github.io/cn-sdk-atlas/)** —
+拖个 APK 进去浏览器本地扫，零上传，扫完直接导出申报表
+（下载 Markdown / 复制 TSV 粘进表格）。
+
+![cn-sdk-atlas 浏览器 demo 扫描示例 APK](assets/screenshot.png)
+
 ## 为什么做这个 / Why
 
 在国内应用商店上架，隐私合规审核要申报第三方 SDK 清单。每次被驳回，
@@ -35,7 +41,12 @@ cd cn-sdk-atlas
 python3 -m cn_sdk_atlas scan your-app.apk
 ```
 
-输出长这样（拿一个塞了几个 SDK 的测试 APK 跑的）：
+输出长这样（真跑原文，拿一个塞了几个 SDK 的测试 APK 跑的）：
+
+```markdown
+## SDK scan: your-app.apk
+
+Detected 5 SDK(s). / 共检测到 5 个 SDK。
 
 | SDK | Vendor / 厂商 | Category / 类别 | Confidence | Evidence / 证据 | Data types / 数据类型 |
 |---|---|---|---|---|---|
@@ -44,6 +55,9 @@ python3 -m cn_sdk_atlas scan your-app.apk
 | Bugly 崩溃 (Tencent Bugly) | 深圳市腾讯计算机系统有限公司（腾讯） | crash | high | package:com.tencent.bugly, so:libBugly.so | device_id, crash_log, device_model |
 | 高德定位 (AMap Location SDK) | 高德软件有限公司（高德） | map | high | package:com.amap.api.location | location, device_id, wifi_info, cell_info |
 | 极光推送 (JPush) | 深圳市和讯华谷信息技术有限公司（极光） | push | high | package:cn.jpush.android, meta:JPUSH_APPKEY | device_id, push_token, network |
+
+> Fingerprint match only — verify before filing store privacy declarations. 指纹匹配仅供参考，申报前请人工核对。
+```
 
 其他用法：
 
@@ -55,9 +69,13 @@ python3 -m cn_sdk_atlas scan app.apk --fail-on medium  # CI 门禁：检出 medi
 python3 -m cn_sdk_atlas list                          # 数据集里都有啥
 ```
 
-不想装 Python 的话有浏览器版：[`docs/index.html`](docs/index.html)
-拖拽 APK 进去本地扫，零上传（GitHub Pages 开启后就是在线 demo）。
-和 CLI 同一套规则、同一份数据集，测试保证两边一致。
+不想装 Python 的话有浏览器版：
+**[nocoe-ohayo.github.io/cn-sdk-atlas](https://nocoe-ohayo.github.io/cn-sdk-atlas/)**
+（源码在 [`docs/index.html`](docs/index.html)），拖拽 APK 进去本地扫，
+零上传。扫完可以直接导出工信部五栏申报表：下载 Markdown，或复制 TSV
+粘进 Excel/在线表格，低置信候选单独隔离一节，和 CLI 的
+`--format declaration` 输出一致。和 CLI 同一套规则、同一份数据集，
+测试保证两边一致。
 
 退出码：`0` 正常 / 没触发 `--fail-on`，`1` 触发 `--fail-on`，
 `2` 参数、文件或数据集错误。
