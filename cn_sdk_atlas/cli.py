@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         sdks = load_dataset(args.data)
     except (OSError, ValueError, KeyError) as e:
-        print(f"error: failed to load dataset: {e}", file=sys.stderr)
+        print(f"error: failed to load dataset: {_esc(str(e))}", file=sys.stderr)
         return 2
 
     if args.cmd == "list":
@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
 
     apk = Path(args.apk)
     if not apk.exists():
-        print(f"error: {apk} not found", file=sys.stderr)
+        print(f"error: {_esc(str(apk))} not found", file=sys.stderr)
         return 2
     if args.output:
         # -o 写回输入 APK / 数据集等于自毁。光比 resolve 后的路径
@@ -89,13 +89,13 @@ def main(argv: list[str] | None = None) -> int:
                 except OSError:
                     same = False  # 输出还不存在，那就不是硬链接
             if same:
-                print(f"error: refusing to overwrite input file {args.output}",
+                print(f"error: refusing to overwrite input file {_esc(args.output)}",
                       file=sys.stderr)
                 return 2
     try:
         result = scan_apk_detailed(apk, sdks)
     except Exception as e:  # zip 坏了之类的，别甩 traceback 给用户
-        print(f"error: failed to read {apk}: {e}", file=sys.stderr)
+        print(f"error: failed to read {_esc(str(apk))}: {_esc(str(e))}", file=sys.stderr)
         return 2
     matches, warnings = result.matches, result.warnings
     unknown = [] if args.no_unknown else result.unknown_prefixes
@@ -110,9 +110,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             Path(args.output).write_text(out, encoding="utf-8")
         except OSError as e:
-            print(f"error: failed to write {args.output}: {e}", file=sys.stderr)
+            print(f"error: failed to write {_esc(args.output)}: {_esc(str(e))}", file=sys.stderr)
             return 2
-        print(f"wrote {args.output} ({len(matches)} SDKs)")
+        print(f"wrote {_esc(args.output)} ({len(matches)} SDKs)")
     else:
         print(out)
     if args.fail_on and any(

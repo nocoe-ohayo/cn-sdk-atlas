@@ -34,10 +34,18 @@ const ABI_MACHINE = {
 };
 
 function globMatch(pattern, name) {
+  // 只有 * ? 是通配、大小写敏感、[] 字面，和 Python 版 _glob_match
+  // 一致；[\s\S] 是为了文件名带换行时两边都匹配得上
   const re = new RegExp("^" + pattern
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+    .replace(/\*/g, "[\\s\\S]*").replace(/\?/g, "[\\s\\S]") + "$");
   return re.test(name);
+}
+
+function cmpStr(a, b) {
+  // 别用 localeCompare：它忽略连字符的排序和 Python 的码点序对不上，
+  // 同一包两边申报表行序会不一样
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function parseZip(buf) {
@@ -79,7 +87,9 @@ function parseZip(buf) {
       if (pos + 46 > u8.length || dv.getUint32(pos, true) !== 0x02014b50) {
         ok = false; break;
       }
+      const flags = dv.getUint16(pos + 8, true);
       const method = dv.getUint16(pos + 10, true);
+      const crc = dv.getUint32(pos + 16, true);
       let compSize = dv.getUint32(pos + 20, true);
       let size = dv.getUint32(pos + 24, true);
       const nameLen = dv.getUint16(pos + 28, true);
@@ -109,7 +119,7 @@ function parseZip(buf) {
         ep += 4 + len;
       }
       const name = dec.decode(u8.subarray(pos + 46, pos + 46 + nameLen));
-      entries.push({ name, method, compSize, size,
+      entries.push({ name, method, compSize, size, crc, flags,
                      localOff: localOff + shift });
       pos += 46 + nameLen + extraLen + commentLen;
     }
@@ -123,9 +133,10 @@ function parseZip(buf) {
   throw new Error("不是 zip/APK 文件（找不到中央目录）");
 }
 
-function oversizedErr() {
+function oversizedErr(bytesRead) {
   const e = new Error("解压超过上限");
   e.oversized = true;
+  e.bytesRead = bytesRead || 0;  // 解压的活干了要记账，见 scanApk 的 budget
   return e;
 }
 
@@ -162,7 +173,7 @@ async function inflateCapped(comp, cap, headOnly) {
       if (eat(value)) {
         await reader.cancel().catch(() => {});
         if (headOnly) return finish();
-        throw oversizedErr();
+        throw oversizedErr(total);
       }
     }
     return finish();
@@ -175,8 +186,24 @@ async function inflateCapped(comp, cap, headOnly) {
   for await (const chunk of inf) {
     if (eat(chunk)) { stopped = true; inf.destroy(); break; }
   }
-  if (stopped && !headOnly) throw oversizedErr();
+  if (stopped && !headOnly) throw oversizedErr(total);
   return finish();
+}
+
+let _crcTable = null;
+function crc32(u8) {
+  if (!_crcTable) {
+    _crcTable = new Int32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      _crcTable[n] = c;
+    }
+  }
+  let crc = -1;
+  for (let i = 0; i < u8.length; i++)
+    crc = (crc >>> 8) ^ _crcTable[(crc ^ u8[i]) & 0xff];
+  return (crc ^ -1) >>> 0;
 }
 
 async function entryData(buf, entry, cap, headOnly) {
@@ -187,6 +214,14 @@ async function entryData(buf, entry, cap, headOnly) {
     throw new Error("本地头损坏: " + entry.name);
   const nameLen = dv.getUint16(p + 26, true);
   const extraLen = dv.getUint16(p + 28, true);
+  // 本地头文件名和中央目录对不上 = 拼接的假条目。Python zipfile
+  // 会拒，JS 以前照读不误，同一包两边结果不一样。
+  const localName = new TextDecoder()
+    .decode(u8.subarray(p + 30, p + 30 + nameLen));
+  if (localName !== entry.name)
+    throw new Error("本地头文件名与中央目录不一致: " + entry.name);
+  if (entry.flags & 1)
+    throw new Error("加密条目无法读取: " + entry.name);
   const start = p + 30 + nameLen + extraLen;
   if (!Number.isSafeInteger(entry.compSize) || entry.compSize < 0
       || start + entry.compSize > u8.length)
@@ -203,8 +238,18 @@ async function entryData(buf, entry, cap, headOnly) {
     throw new Error("不支持的压缩方法: " + entry.name);
   }
   // 中央目录的 size 和实际解出来的对不上 = 撒谎/损坏，别拿去当证据
-  if (!headOnly && data.length !== entry.size)
-    throw new Error("条目大小对不上: " + entry.name);
+  if (!headOnly && data.length !== entry.size) {
+    const e = new Error("条目大小对不上: " + entry.name);
+    e.bytesRead = data.length;
+    throw e;
+  }
+  // CRC 不验的话，改过字节的 dex 在 JS 版照样出证据、Python 版
+  // 直接跳过。.so 只读头 64 字节，两边都不验 CRC（口径一致）。
+  if (!headOnly && crc32(data) !== entry.crc) {
+    const e = new Error("CRC-32 对不上: " + entry.name);
+    e.bytesRead = data.length;
+    throw e;
+  }
   return data;
 }
 
@@ -212,17 +257,26 @@ function dexDescriptors(u8) {
   if (u8.length < 112) return null;
   if (!(u8[0] === 0x64 && u8[1] === 0x65 && u8[2] === 0x78 && u8[3] === 0x0a)) return null;
   if (u8[7] !== 0) return null;
+  if (![u8[4], u8[5], u8[6]].every((b) => b >= 0x30 && b <= 0x39))
+    return null;
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   const endian = dv.getUint32(40, true);
   const le = endian === 0x12345678;
   if (!le && endian !== 0x78563412) return null;
-  if (dv.getUint32(36, le) < 112) return null;
+  if (dv.getUint32(36, le) !== 112) return null;
+  // header 的 file_size 和实际对不上 = 截断/拼接的假 dex
+  if (dv.getUint32(32, le) !== u8.length) return null;
   const strSize = dv.getUint32(56, le), strOff = dv.getUint32(60, le);
   const typeSize = dv.getUint32(64, le), typeOff = dv.getUint32(68, le);
   if (typeSize > 1000000 || strSize > 4000000) return null;
+  if ((strSize && strOff < 112) || (typeSize && typeOff < 112)) return null;
   if (strOff + strSize * 4 > u8.length || typeOff + typeSize * 4 > u8.length) return null;
   const dec = new TextDecoder();
+  const cache = new Map();
   const dexString = (idx) => {
+    // 一百万个 type_id 全指向同一条长描述符，不缓存就是内存炸弹
+    if (cache.has(idx)) return cache.get(idx);
+    cache.set(idx, null);
     if (idx >= strSize) return null;
     let pos = dv.getUint32(strOff + idx * 4, le);
     if (pos >= u8.length) return null;
@@ -235,12 +289,19 @@ function dexDescriptors(u8) {
     let end = pos;
     while (end < u8.length && end < pos + 8192 && u8[end] !== 0) end++;
     if (end >= u8.length || u8[end] !== 0) return null;
-    return dec.decode(u8.subarray(pos, end));
+    const str = dec.decode(u8.subarray(pos, end));
+    cache.set(idx, str);
+    return str;
   };
-  const out = [];
+  const out = [], seen = new Set();
+  // 数组型描述符（[Lcom/foo/Bar;）也算引用；段里有点/连字符/
+  // 空段的不是真描述符，和 Python 版 _DESCRIPTOR 一致
+  const descRe = /^\[*L([^\x00-\x20\x7f.;\[\]/-]+(?:\/[^\x00-\x20\x7f.;\[\]/-]+)*);$/;
   for (let i = 0; i < typeSize; i++) {
     const s = dexString(dv.getUint32(typeOff + i * 4, le));
-    if (s && /^L[^\s;]+;$/.test(s)) out.push(s.slice(1, -1));
+    if (!s || s.length > 2048) continue;
+    const m = descRe.exec(s);
+    if (m && !seen.has(m[1])) { seen.add(m[1]); out.push(m[1]); }
   }
   return out;
 }
@@ -261,6 +322,21 @@ function resolveClass(name, pkg) {
   return name;
 }
 
+// meta-data 能挂的父元素；组件只能挂 application，application/
+// instrumentation 只能挂 manifest。挂错地方系统不注册，不算证据。
+const META_PARENTS = new Set(["application", "activity", "activity-alias",
+  "service", "receiver", "provider", "instrumentation"]);
+
+function placementOk(tag, parentTag, parentOk, isRoot) {
+  if (isRoot) return tag === "manifest";
+  if (!parentOk) return false;
+  if (tag === "application" || tag === "instrumentation")
+    return parentTag === "manifest";
+  if (COMPONENT_TAGS.has(tag)) return parentTag === "application";
+  if (tag === "meta-data") return META_PARENTS.has(parentTag);
+  return true;
+}
+
 function axmlPool(u8, dv, pos, size, headerSize) {
   if (headerSize < 28 || size < headerSize) return null;
   const count = dv.getUint32(pos + 8, true);
@@ -271,8 +347,12 @@ function axmlPool(u8, dv, pos, size, headerSize) {
   const utf8 = !!(flags & 0x100);
   const out = new Array(count).fill(null);
   const dec = new TextDecoder();
+  const cache = new Map();
   for (let i = 0; i < count; i++) {
     const rel = dv.getUint32(pos + headerSize + i * 4, true);
+    // 偏移表全指向同一条长字符串，不缓存就是几十万份拷贝
+    if (cache.has(rel)) { out[i] = cache.get(rel); continue; }
+    cache.set(rel, null);
     let p = pos + stringsStart + rel;
     if (p >= pos + size) continue;
     try {
@@ -284,6 +364,7 @@ function axmlPool(u8, dv, pos, size, headerSize) {
         else { blen = b; p += 1; }
         if (blen > 8192 || p + blen > pos + size) continue;
         out[i] = dec.decode(u8.subarray(p, p + blen));
+        cache.set(rel, out[i]);
       } else {
         let ln = dv.getUint16(p, true); p += 2;
         if (ln & 0x8000) {
@@ -292,6 +373,7 @@ function axmlPool(u8, dv, pos, size, headerSize) {
         if (ln > 8192 || p + ln * 2 > pos + size) continue;
         out[i] = new TextDecoder("utf-16le")
           .decode(u8.subarray(p, p + ln * 2));
+        cache.set(rel, out[i]);
       }
     } catch (e) { /* 单条坏字符串空槽 */ }
   }
@@ -303,7 +385,7 @@ function parseAxml(u8) {
       || u8[2] !== 0x08 || u8[3] !== 0x00) return null;
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   let pool = null, pkg = "", sawEl = false, broken = false;
-  const meta = new Set(), comps = new Set();
+  const meta = new Set(), comps = new Set(), stack = [];
   let pos = 8;
   while (pos + 8 <= u8.length) {
     const type = dv.getUint16(pos, true);
@@ -315,17 +397,40 @@ function parseAxml(u8) {
       if (type === 0x0001 && pool === null) {
         pool = axmlPool(u8, dv, pos, size, headerSize);
         if (pool === null) broken = true;
+      } else if (type === 0x0103 && pool !== null) {  // end element
+        const nameIdx = size >= 24 ? dv.getUint32(pos + 20, true) : -1;
+        const tag = nameIdx >= 0 && nameIdx < pool.length
+          ? pool[nameIdx] : null;
+        if (stack.length && stack[stack.length - 1][0] === tag) {
+          stack.pop();
+        } else if (stack.some(([t]) => t === tag)) {
+          broken = true;
+          while (stack.length && stack[stack.length - 1][0] !== tag)
+            stack.pop();
+          stack.pop();
+        } else broken = true;
       } else if (type === 0x0102 && pool !== null) {  // start element
         sawEl = true;
         if (size < 36) {
           broken = true;
+          stack.push([null, false]);
         } else {
+          const elNsIdx = dv.getUint32(pos + 16, true);
           const nameIdx = dv.getUint32(pos + 20, true);
           const tag = nameIdx < pool.length ? pool[nameIdx] : null;
+          const elNs = elNsIdx < pool.length ? pool[elNsIdx] : null;
+          // 元素带异命名空间（foo:service）系统不认
+          const nsOk = elNsIdx === 0xffffffff || !elNs
+            || isAndroidNs(elNs);
+          const [parentTag, parentOk] = stack.length
+            ? stack[stack.length - 1] : [null, true];
+          const ok = nsOk && tag !== null
+            && placementOk(tag, parentTag, parentOk, !stack.length);
+          if (!stack.length && tag !== "manifest") broken = true;
           const astart = dv.getUint16(pos + 24, true);
           const asize = dv.getUint16(pos + 26, true);
           const acount = dv.getUint16(pos + 28, true);
-          const attrs = {};
+          const attrs = {};  // "android:name" / "none:package" -> value
           for (let a = 0; a < acount; a++) {
             const ap = pos + 16 + astart + a * Math.max(asize, 20);
             if (ap + 20 > pos + size) { broken = true; break; }
@@ -335,21 +440,33 @@ function parseAxml(u8) {
             const atype = u8[ap + 15];
             const adata = dv.getUint32(ap + 16, true);
             if (aname >= pool.length || !pool[aname]) continue;
-            if (ans !== 0xffffffff) {
+            // name/targetActivity 必须是 android ns，package 必须
+            // 无 ns；app:name 和无 ns 的 name 系统都不认
+            let kind;
+            if (ans === 0xffffffff) kind = "none";
+            else {
               const ns = ans < pool.length ? pool[ans] : null;
-              if (!ns || !isAndroidNs(ns)) continue;
+              if (!ns) kind = "none";
+              else if (isAndroidNs(ns)) kind = "android";
+              else continue;
             }
             let val = null;
             if (araw !== 0xffffffff && araw < pool.length) val = pool[araw];
             else if (atype === 3 && adata < pool.length) val = pool[adata];
-            if (val) attrs[pool[aname]] = val;
+            const key = kind + ":" + pool[aname];
+            if (val && !(key in attrs)) attrs[key] = val;
           }
-          if (tag === "manifest") pkg = attrs.package || pkg;
-          else if (tag === "meta-data" && attrs.name) meta.add(attrs.name);
-          else if (COMPONENT_TAGS.has(tag)) {
-            if (attrs.name) comps.add(attrs.name);
-            if (attrs.targetActivity) comps.add(attrs.targetActivity);
+          if (ok) {
+            if (tag === "manifest") pkg = attrs["none:package"] || pkg;
+            else if (tag === "meta-data" && attrs["android:name"])
+              meta.add(attrs["android:name"]);
+            else if (COMPONENT_TAGS.has(tag)) {
+              if (attrs["android:name"]) comps.add(attrs["android:name"]);
+              if (attrs["android:targetActivity"])
+                comps.add(attrs["android:targetActivity"]);
+            }
           }
+          stack.push([tag, ok]);
         }
       }
     } catch (e) { broken = true; }  // 这个 chunk 烂了，下一个接着来
@@ -359,9 +476,8 @@ function parseAxml(u8) {
   return { meta,
            comps: new Set([...comps].map((c) => resolveClass(c, pkg))),
            pool: new Set(pool.filter(Boolean)),
-           broken: broken || !sawEl };
+           broken: broken || !sawEl, sawEl };
 }
-
 // 老导出名留着，免得外面引用断了
 function axmlStrings(u8) {
   const r = parseAxml(u8);
@@ -416,16 +532,18 @@ function parseProtoManifest(u8) {
     if (root === null) return null;
     const meta = new Set(), comps = new Set();
     let pkg = "", elements = 0;
-    const stack = [[root, 0]];
+    const stack = [[root, 0, null, true]];
     while (stack.length) {
-      const [raw, depth] = stack.pop();
+      const [raw, depth, parentTag, parentOk] = stack.pop();
       if (depth > 64) return null;
       if (++elements > 100000) return null;
-      let tag = "";
+      let tag = "", elNs = "";
       const attrs = {}, children = [];
       for (const [field, wire, value] of protoFields(raw)) {
         if (wire !== 2) continue;
-        if (field === 3) {
+        if (field === 2) {
+          elNs = dec.decode(value);
+        } else if (field === 3) {
           tag = dec.decode(value);
         } else if (field === 4) {
           let ns = "", name = "", val = "";
@@ -435,24 +553,33 @@ function parseProtoManifest(u8) {
             else if (af === 2) name = dec.decode(av);
             else if (af === 3) val = dec.decode(av);
           }
-          if (name && val && (!ns || isAndroidNs(ns)))
-            attrs[name] = val;
+          // package 无 ns，name/targetActivity 必须 android ns
+          if (name && val) {
+            const key = !ns ? "none:" + name
+              : isAndroidNs(ns) ? "android:" + name : null;
+            if (key && !(key in attrs)) attrs[key] = val;
+          }
         } else if (field === 5) {
           children.push(value);
         }
       }
-      if (depth === 0) {
-        if (tag !== "manifest") return null;
-        pkg = attrs.package || pkg;
-      } else if (tag === "meta-data" && attrs.name) {
-        meta.add(attrs.name);
-      } else if (COMPONENT_TAGS.has(tag)) {
-        if (attrs.name) comps.add(attrs.name);
-        if (attrs.targetActivity) comps.add(attrs.targetActivity);
+      if (depth === 0 && tag !== "manifest") return null;
+      const ok = (!elNs || isAndroidNs(elNs))
+        && placementOk(tag, parentTag, parentOk, depth === 0);
+      if (ok) {
+        if (tag === "manifest") pkg = attrs["none:package"] || pkg;
+        else if (tag === "meta-data" && attrs["android:name"])
+          meta.add(attrs["android:name"]);
+        else if (COMPONENT_TAGS.has(tag)) {
+          if (attrs["android:name"]) comps.add(attrs["android:name"]);
+          if (attrs["android:targetActivity"])
+            comps.add(attrs["android:targetActivity"]);
+        }
       }
       for (let i = children.length - 1; i >= 0; i--)
         for (const [field, wire, value] of protoFields(children[i]))
-          if (field === 1 && wire === 2) stack.push([value, depth + 1]);
+          if (field === 1 && wire === 2)
+            stack.push([value, depth + 1, tag, ok]);
     }
     return { meta,
              comps: new Set([...comps].map((c) => resolveClass(c, pkg))) };
@@ -470,6 +597,80 @@ function rawStrings(u8) {
   return out;
 }
 
+function xmlAttr(attrs, name) {
+  // 属性名精确匹配：app:name、username= 这种后缀蒙混不算
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = new RegExp("(?<![\\w:.-])" + esc
+    + "\\s*=\\s*(?:\"([^\"]{1,512})\"|'([^']{1,512})')").exec(attrs);
+  if (!m) return null;
+  const val = m[1] !== undefined ? m[1] : m[2];
+  // XML 实体真解析器会解，不解漏报；&amp; 最后解防二次展开
+  return val.replace(/&(#x[0-9a-fA-F]+|#\d+|lt|gt|quot|apos);/g,
+      (whole, body) => {
+        if (body.startsWith("#x")) {
+          const n = parseInt(body.slice(2), 16);
+          return n < 0x110000 ? String.fromCodePoint(n) : whole;
+        }
+        if (body.startsWith("#")) {
+          const n = parseInt(body.slice(1), 10);
+          return n < 0x110000 ? String.fromCodePoint(n) : whole;
+        }
+        return { lt: "<", gt: ">", quot: '"', apos: "'" }[body] || whole;
+      })
+    .replace(/&amp;/g, "&");
+}
+
+function parsePlainManifest(text) {
+  // apktool 明文 XML：先剥注释/CDATA/处理指令/DOCTYPE（里面的
+  // 标签不算数），再引号感知地走栈，ns 和父元素口径同 AXML 版。
+  // 以前纯正则，注释里的 meta-data、app:name 全照单全收。
+  text = text.replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "")
+    .replace(/<\?[\s\S]*?\?>/g, "")
+    .replace(/<!DOCTYPE(?:[^>\[]|\[[\s\S]*?\])*>/g, "");
+  const meta = new Set(), comps = new Set(), stack = [];
+  let pkg = "";
+  const tagRe = /<(\/?)([A-Za-z_][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g;
+  for (const m of text.matchAll(tagRe)) {
+    const [, closing, tag, attrs, selfClosing] = m;
+    if (closing) {
+      if (stack.some(([t]) => t === tag)) {
+        while (stack.length && stack[stack.length - 1][0] !== tag)
+          stack.pop();
+        stack.pop();
+      }
+      continue;
+    }
+    const [parentTag, parentOk, parentNs, parentAndroid] = stack.length
+      ? stack[stack.length - 1] : [null, true, "", null];
+    const declared = xmlAttr(attrs, "xmlns");
+    const defaultNs = declared === null ? parentNs : declared;
+    const declaredAndroid = xmlAttr(attrs, "xmlns:android");
+    const androidNs = declaredAndroid === null
+      ? parentAndroid : declaredAndroid;
+    // android 前缀被绑到别的 URI 时 android:name 不是系统认的属性
+    const nsOk = !tag.includes(":")
+      && (!defaultNs || isAndroidNs(defaultNs))
+      && (androidNs === null || isAndroidNs(androidNs));
+    const ok = nsOk && placementOk(tag, parentTag, parentOk, !stack.length);
+    if (ok) {
+      if (tag === "manifest") pkg = xmlAttr(attrs, "package") || pkg;
+      else if (tag === "meta-data") {
+        const name = xmlAttr(attrs, "android:name");
+        if (name) meta.add(name);
+      } else if (COMPONENT_TAGS.has(tag)) {
+        for (const attr of ["android:name", "android:targetActivity"]) {
+          const name = xmlAttr(attrs, attr);
+          if (name) comps.add(name);
+        }
+      }
+    }
+    if (!selfClosing) stack.push([tag, ok, defaultNs, androidNs]);
+  }
+  return { meta,
+           comps: new Set([...comps].map((c) => resolveClass(c, pkg))) };
+}
+
 function manifestInfo(u8, warnings) {
   if (!u8.length) return { meta: new Set(), comps: new Set() };
   const parsed = parseAxml(u8);
@@ -477,7 +678,9 @@ function manifestInfo(u8, warnings) {
     if (parsed.broken) {
       warnings.push("AndroidManifest.xml 结构畸形/不完整（无元素或 chunk 损坏），"
         + "meta-key/组件证据可能漏报。malformed manifest");
-      if (!parsed.meta.size && !parsed.comps.size)
+      // 只剩池子（元素全截掉）才捞 key；元素在但位置/ns 不合法
+      // 时退回池子等于把假证据捞回来
+      if (!parsed.sawEl && !parsed.meta.size && !parsed.comps.size)
         return { meta: parsed.pool, comps: new Set() };
     }
     return { meta: parsed.meta, comps: parsed.comps };
@@ -499,36 +702,53 @@ function manifestInfo(u8, warnings) {
   }
   const text = new TextDecoder().decode(u8);
   if (text.replace(/^[\ufeff \t\r\n]+/, "").startsWith("<")
-      && text.includes("manifest")) {
-    // apktool 明文 XML：只抽 meta-data/组件标签的 name 属性
-    const pkgM = text.match(/<manifest\b[^>]*\bpackage\s*=\s*["']([^"']*)["']/);
-    const pkg = pkgM ? pkgM[1] : "";
-    const meta = new Set(), comps = new Set();
-    const tagRe = /<(meta-data|activity-alias|activity|service|receiver|provider|application|instrumentation)\b([^>]*)>/g;
-    for (const m of text.matchAll(tagRe)) {
-      const nm = m[2].match(/(?:android:)?name\s*=\s*["']([^"']{1,512})["']/);
-      if (nm) {
-        if (m[1] === "meta-data") meta.add(nm[1]);
-        else comps.add(resolveClass(nm[1], pkg));
-      }
-      const ta = m[2].match(/(?:android:)?targetActivity\s*=\s*["']([^"']{1,512})["']/);
-      if (ta) comps.add(resolveClass(ta[1], pkg));
-    }
-    return { meta, comps };
-  }
+      && text.includes("manifest"))
+    return parsePlainManifest(text);
   warnings.push("AndroidManifest.xml 无法解析（AXML/明文 XML/protobuf 都不是或已损坏），"
     + "退回字符串扫描，meta-key 可能漏报、组件类名不计证据。"
     + "unparseable manifest");
   return { meta: rawStrings(u8), comps: new Set() };
 }
 
-function isElf(u8, abi) {
+const ABI_ELF = {
+  "arm64-v8a": [2, 183], "armeabi-v7a": [1, 40], "armeabi": [1, 40],
+  "x86": [1, 3], "x86_64": [2, 62], "mips": [1, 8], "mips64": [2, 8],
+};
+
+function isElf(u8, abi, fileSize) {
+  // ET_DYN + 程序头表在文件内 + class 对 abi。20 字节假头
+  // （ET_REL 的 .o 改名）以前也算 .so 证据，和 Python 版一致。
   if (u8.length < 20) return false;
   if (!(u8[0] === 0x7f && u8[1] === 0x45 && u8[2] === 0x4c && u8[3] === 0x46)) return false;
-  if (![1, 2].includes(u8[4]) || ![1, 2].includes(u8[5])) return false;
+  const eiClass = u8[4], eiData = u8[5];
+  if (![1, 2].includes(eiClass) || ![1, 2].includes(eiData) || u8[6] !== 1)
+    return false;
+  const [wantClass, wantMachine] = ABI_ELF[abi] || [eiClass, null];
+  if (eiClass !== wantClass) return false;
+  const ehsize = eiClass === 2 ? 64 : 52;
+  if (u8.length < ehsize) return false;
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  const machine = dv.getUint16(18, u8[5] === 1);
-  return machine === (ABI_MACHINE[abi] ?? machine);
+  const le = eiData === 1;
+  if (dv.getUint16(16, le) !== 3) return false;  // ET_DYN
+  const machine = dv.getUint16(18, le);
+  if (wantMachine !== null && machine !== wantMachine) return false;
+  let phoff, phentsize, phnum, realEhsize;
+  if (eiClass === 2) {
+    phoff = Number(dv.getBigUint64(32, le));
+    realEhsize = dv.getUint16(52, le);
+    phentsize = dv.getUint16(54, le);
+    phnum = dv.getUint16(56, le);
+  } else {
+    phoff = dv.getUint32(28, le);
+    realEhsize = dv.getUint16(40, le);
+    phentsize = dv.getUint16(42, le);
+    phnum = dv.getUint16(44, le);
+  }
+  if (realEhsize !== ehsize || !phoff || !phnum) return false;
+  if (phentsize !== (eiClass === 2 ? 56 : 32)) return false;
+  if (fileSize !== undefined && phnum < 0xffff
+      && phoff + phnum * phentsize > fileSize) return false;
+  return true;
 }
 
 function confidenceOf(evidence) {
@@ -536,6 +756,13 @@ function confidenceOf(evidence) {
   if (kinds.has("meta-shared") && [...kinds].every((k) => k === "meta" || k === "meta-shared"))
     return "low";
   if (kinds.has("package") || kinds.has("manifest-class")) return "high";
+  if (kinds.size === 2 && kinds.has("so") && kinds.has("meta")) {
+    // 通用 key 名不构成第二证据，不能帮 .so 凑 high
+    const keys = evidence.filter((e) => e.startsWith("meta:"))
+      .map((e) => e.slice(5));
+    if (keys.length && keys.every((k) => GENERIC_META.has(k)))
+      return "medium";
+  }
   if ([...kinds].filter((k) => k !== "meta-shared").length >= 2) return "high";
   return "medium";
 }
@@ -603,7 +830,7 @@ function unknownPrefixes(descriptors, sdks) {
     .map(([prefix, e]) => ({ prefix, class_count: e.n,
                              sample_classes: e.samples }))
     .sort((a, b) => b.class_count - a.class_count
-      || a.prefix.localeCompare(b.prefix))
+      || cmpStr(a.prefix, b.prefix))
     .slice(0, 20);
 }
 
@@ -646,9 +873,10 @@ function classifyEntry(name, isAab) {
   if (isAab) {
     const module = parts[0];
     if (module === "BUNDLE-METADATA" || module === "META-INF"
-        || parts.length < 3) return {};
+        || parts.length < 3
+        || !/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(module)) return {};
     if (parts.length === 3 && parts[1] === "dex"
-        && /^classes\d*\.dex$/.test(base))
+        && /^classes(?:[2-9]|[1-9]\d+)?\.dex$/.test(base))
       return { kind: "dex", module };
     if (parts.length === 3 && parts[1] === "manifest"
         && base === "AndroidManifest.xml")
@@ -661,7 +889,7 @@ function classifyEntry(name, isAab) {
   if (parts.length === 3 && parts[0] === "lib" && parts[1] in ABI_MACHINE
       && base.toLowerCase().endsWith(".so"))
     return { kind: "so", abi: parts[1] };
-  if (parts.length === 1 && /^classes\d*\.dex$/.test(base))
+  if (parts.length === 1 && /^classes(?:[2-9]|[1-9]\d+)?\.dex$/.test(base))
     return { kind: "dex" };
   if (name === "AndroidManifest.xml") return { kind: "manifest" };
   return {};
@@ -670,6 +898,7 @@ function classifyEntry(name, isAab) {
 async function scanApk(buf, sdks) {
   const warnings = [];
   let descriptors = [];
+  const descriptorSet = new Set();
   const metaKeys = new Set(), components = new Set();
   const soFiles = new Set(), modules = new Set();
   let budget = 0, dexSeen = false, manifestSeen = false;
@@ -677,12 +906,22 @@ async function scanApk(buf, sdks) {
   const entries = parseZip(buf);
   warnings.push(...(entries.warnings || []));
   for (const entry of entries) names.push(entry.name);
-  // AAB 靠 BundleConfig.pb 认，不靠扩展名，和 Python 版一致
-  const isAab = names.includes("BundleConfig.pb");
+  // AAB 靠 BundleConfig.pb 认，不靠扩展名，和 Python 版一致。
+  // 但往 APK 根目录塞个空 BundleConfig.pb 以前就能让根目录 dex
+  // 全不扫、SDK 整片漏报；根目录有 APK 结构就按 APK 扫并警告。
+  const rootApk = names.some((n) => classifyEntry(n, false).kind);
+  const isAab = names.includes("BundleConfig.pb") && !rootApk;
+  if (names.includes("BundleConfig.pb") && rootApk)
+    warnings.push("有 BundleConfig.pb 但根目录也有 APK 结构"
+      + "（AndroidManifest.xml/classes*.dex/lib），按 APK 扫描，"
+      + "模块路径下的文件未扫描；真 AAB 根目录不会有这些，"
+      + "请确认文件没被动过手脚。"
+      + "BundleConfig.pb present but root looks like an APK, "
+      + "scanned as APK");
   for (const entry of entries) {
     const { kind, abi, module } = classifyEntry(entry.name, isAab);
     if (seen.has(entry.name)) {
-      if (kind === "dex" || kind === "manifest")
+      if (kind === "dex" || kind === "manifest" || kind === "so")
         warnings.push("重复条目 " + entry.name + "，只扫第一份。");
       continue;
     }
@@ -707,13 +946,14 @@ async function scanApk(buf, sdks) {
     try {
       data = await entryData(buf, entry, effCap, isSo);
     } catch (e) {
+      budget += e.bytesRead || 0;  // 解压的活干了记账，防反复超限解压
       warnings.push(e.oversized
         ? entry.name + " 解压后过大，已跳过（zip bomb 或异常条目）"
         : entry.name + " 读取失败已跳过：" + e.message);
       continue;
     }
     if (isSo) {
-      if (isElf(data, abi)) soFiles.add(base);
+      if (isElf(data, abi, entry.size)) soFiles.add(base);
       else warnings.push(entry.name
         + " 不是合法 ELF（空文件或伪造），不计为证据。");
     } else if (isDex) {
@@ -722,7 +962,11 @@ async function scanApk(buf, sdks) {
       if (descs === null)
         warnings.push(entry.name
           + " 不是合法 dex（假文件/截断/加固壳），已忽略，其中 SDK 可能漏报。");
-      else for (const d of descs) descriptors.push(d);
+      else for (const d of descs)
+        if (!descriptorSet.has(d)) {
+          descriptorSet.add(d);
+          descriptors.push(d);
+        }
     } else {
       budget += data.length;
       if (!data.length)
@@ -755,8 +999,6 @@ async function scanApk(buf, sdks) {
     warnings.push("未找到 AndroidManifest.xml：meta-key/组件类名无法检测，"
       + "结果可能不完整。no manifest found");
 
-  descriptors = [...new Set(descriptors)];
-
   // 包名按前两段分桶查，别 ~90 条前缀 × 全部类逐个扫
   const by2 = new Map();
   for (const d of descriptors) {
@@ -784,6 +1026,7 @@ async function scanApk(buf, sdks) {
   for (const sdk of sdks) {
     const evidence = [];
     for (const prefix of sdk.package_prefixes || []) {
+      if (!prefix) continue;
       if (packageHit(prefix)) evidence.push("package:" + prefix);
       else if (compAnc.has(prefix))
         evidence.push("manifest-class:" + prefix);
@@ -797,7 +1040,8 @@ async function scanApk(buf, sdks) {
     for (const key of sdk.meta_data_keys || []) {
       if (metaKeys.has(key)) evidence.push("meta:" + key);
     }
-    if (evidence.length) matches.push({ sdk, evidence });
+    const deduped = [...new Set(evidence)];
+    if (deduped.length) matches.push({ sdk, evidence: deduped });
   }
 
   // 共用 meta-key 消歧，规则和 Python 版一致：降 low 候选不删除，
@@ -860,8 +1104,8 @@ async function scanApk(buf, sdks) {
     warnings.push("未见任何包名命中：若 APK 已混淆/加固，只有包名指纹的 SDK（"
       + pkgOnly + "/" + sdks.length + " 个）无法检测，结果可能不完整。");
 
-  matches.sort((a, b) => a.sdk.category.localeCompare(b.sdk.category)
-    || a.sdk.id.localeCompare(b.sdk.id));
+  matches.sort((a, b) => cmpStr(a.sdk.category, b.sdk.category)
+    || cmpStr(a.sdk.id, b.sdk.id));
   for (const m of matches) {
     m.confidence = confidenceOf(m.evidence);
     m.confidence_label = confidenceLabel(m.evidence);
@@ -906,7 +1150,9 @@ function escCell(text) {
   // 和 Python 版 _esc 一致：控制字符压空格、竖线劈不了表，
   // [点我](https://evil) 这种 Markdown 链接注入、<img onerror>
   // 一并转义。反斜杠先处理，免得把后面的转义顶掉。
-  return String(text).replace(/[\x00-\x1f\x7f]/g, " ")
+  // U+2028/2029/0085 能伪造申报行，U+202E/bidi 能搅反文字方向
+  return String(text)
+    .replace(/[\x00-\x1f\x7f\x85\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
     .replace(/\\/g, "\\\\")
     .replace(/[|[\]<>`]/g, (c) => "\\" + c);
 }
@@ -915,7 +1161,8 @@ function privacyCell(sdk) {
   // scope=sdk 才是明确覆盖该 SDK 的政策页；portal 只是厂商通用门户，
   // 必须标注不能冒充专属页；没核实的标待补充。老数据没 scope 按 portal。
   const url = sdk.privacy_url || "";
-  if (!url) return "待补充（请填官方隐私政策链接）";
+  if (!url || !url.startsWith("https://"))
+    return "待补充（请填官方隐私政策链接）";
   if ((sdk.privacy_url_scope || "portal") === "sdk") return url;
   return url + "（厂商隐私门户，非 SDK 专属页，请核对）";
 }
@@ -1001,8 +1248,10 @@ function toDeclaration(matches, apkName, warnings, unknown) {
 function tsvCell(text) {
   // TSV 里 tab/换行能伪造整行，先压成空格；以 = + - @ 开头的格子
   // 粘进 Excel 会被当公式，加个单引号掐掉（CSV/TSV 公式注入）。
-  const s = String(text).replace(/[\x00-\x1f\x7f]/g, " ");
-  return /^[=+\-@]/.test(s) ? "'" + s : s;
+  const s = String(text)
+    .replace(/[\x00-\x1f\x7f\x85\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/g, " ");
+  // 前导空格也挡不住 Excel 认公式（" =2+2" 照样算），一起掐
+  return /^ *[=+\-@]/.test(s) ? "'" + s : s;
 }
 
 // TSV 版：直接粘进 Excel/在线表格。正式清单在前，低置信候选

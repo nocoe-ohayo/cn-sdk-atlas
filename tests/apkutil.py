@@ -53,24 +53,49 @@ def build_dex(descriptors, extra_strings=()):
 
 
 def build_elf(machine=183):
-    """最小 ELF64 头，e_machine 默认 arm64。"""
-    head = bytearray(64)
+    """最小但结构像真 .so 的 ELF：ET_DYN + 一条程序头。
+
+    以前只有 64 字节头、没有程序头表，正好把「20 字节假头也算
+    .so 证据」这个洞掩盖了。class 跟着 machine 走（arm/x86/mips
+    32 位），和真文件一致。
+    """
+    ei_class = 2 if machine in (183, 62) else 1
+    ehsize = 64 if ei_class == 2 else 52
+    phentsize = 56 if ei_class == 2 else 32
+    head = bytearray(ehsize + phentsize)
     head[0:4] = b"\x7fELF"
-    head[4] = 2  # 64-bit
+    head[4] = ei_class
     head[5] = 1  # little endian
     head[6] = 1
     struct.pack_into("<H", head, 16, 3)       # ET_DYN
     struct.pack_into("<H", head, 18, machine)
+    if ei_class == 2:
+        struct.pack_into("<Q", head, 32, ehsize)   # e_phoff
+        struct.pack_into("<H", head, 52, ehsize)
+        struct.pack_into("<H", head, 54, phentsize)
+        struct.pack_into("<H", head, 56, 1)        # e_phnum
+        struct.pack_into("<I", head, ehsize, 1)    # PT_LOAD
+    else:
+        struct.pack_into("<I", head, 28, ehsize)
+        struct.pack_into("<H", head, 40, ehsize)
+        struct.pack_into("<H", head, 42, phentsize)
+        struct.pack_into("<H", head, 44, 1)
+        struct.pack_into("<I", head, ehsize, 1)
     return bytes(head)
 
 
 def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
-               extra=(), package="com.example.myapp"):
+               extra=(), package="com.example.myapp",
+               meta_android=True, comp_android=True,
+               element_ns=None, in_queries=False):
     """带元素 chunk 的最小二进制 AndroidManifest.xml。
 
     strings 是老用法，自动分：末段 CamelCase 的点分名当组件类名，
     其余当 meta-data key。新测试用 meta_keys=/components=/extra=
     明说，extra 只进字符串池不挂元素（模拟任意字符串常量）。
+    meta_android/comp_android=False 造无命名空间的 name 属性，
+    element_ns 给组件/meta 元素挂异命名空间，in_queries 把它们
+    塞进 queries 底下——都是系统不认、扫描器以前认的假证据。
     """
     meta = list(meta_keys)
     comps = list(components)
@@ -82,8 +107,9 @@ def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
             meta.append(s)
     ns = "http://schemas.android.com/apk/res/android"
     pool = []
-    for s in ["manifest", "application", "service", "meta-data",
-              "name", "package", "value", ns, package] + meta + comps + list(extra):
+    for s in ["manifest", "application", "service", "meta-data", "queries",
+              "name", "package", "value", ns, package] + meta + comps \
+            + list(extra) + ([element_ns] if element_ns else []):
         if s not in pool:
             pool.append(s)
     idx = {s: i for i, s in enumerate(pool)}
@@ -111,9 +137,10 @@ def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
         return struct.pack("<IIIHBBI", idx[ns] if android else 0xFFFFFFFF,
                            idx[name], idx[val], 8, 0, 3, idx[val])
 
-    def start(tag, attrs):
+    def start(tag, attrs, el_ns=None):
         body = struct.pack("<II", 0, 0xFFFFFFFF)          # line, comment
-        body += struct.pack("<IIHHHHHH", 0xFFFFFFFF, idx[tag],
+        body += struct.pack("<IIHHHHHH",
+                            idx[el_ns] if el_ns else 0xFFFFFFFF, idx[tag],
                             20, 20, len(attrs), 0, 0, 0)  # attrExt
         body += b"".join(attrs)
         return struct.pack("<HHI", 0x0102, 16, 8 + len(body)) + body
@@ -123,13 +150,19 @@ def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
         return struct.pack("<HHI", 0x0103, 16, 8 + len(body)) + body
 
     chunks = [pool_chunk,
-              start("manifest", [attr("package", package, android=False)]),
-              start("application", [])]
+              start("manifest", [attr("package", package, android=False)])]
+    if in_queries:
+        chunks += [start("queries", [])]
+    else:
+        chunks += [start("application", [])]
     for c in comps:
-        chunks += [start("service", [attr("name", c)]), end("service")]
+        chunks += [start("service", [attr("name", c, android=comp_android)],
+                         el_ns=element_ns), end("service")]
     for k in meta:
-        chunks += [start("meta-data", [attr("name", k)]), end("meta-data")]
-    chunks += [end("application"), end("manifest")]
+        chunks += [start("meta-data", [attr("name", k, android=meta_android)],
+                         el_ns=element_ns), end("meta-data")]
+    chunks += [end("queries" if in_queries else "application"),
+               end("manifest")]
     body = b"".join(chunks)
     return b"\x03\x00\x08\x00" + struct.pack("<I", 8 + len(body)) + body
 

@@ -33,7 +33,6 @@ BUNDLE-METADATA/ 里塞的 dex/.so 两边都不算证据——Android
 结果带 evidence + confidence，让人自己判断，申报前人工核对。
 """
 
-import fnmatch
 import json
 import re
 import struct
@@ -45,7 +44,11 @@ from pathlib import Path
 
 _ASCII_STR = re.compile(rb"[\x20-\x7e]{4,}")
 _UTF16_STR = re.compile(rb"(?:[\x20-\x7e]\x00){4,}")
-_DESCRIPTOR = re.compile(r"L[^\s;]+;")
+# 描述符可以是数组型（[Lcom/foo/Bar;，只引用了数组也算引用了这个类）。
+# 段里不许有点/连字符/空段：Lcom.umeng.Foo; 这种点分写法 dex 里根本
+# 不存在，认了就是给伪造描述符开门。
+_DESCRIPTOR = re.compile(r"\[*L([^\x00-\x20\x7f.;\[\]/-]+(?:/[^\x00-\x20\x7f.;\[\]/-]+)*);")
+_MAX_DESCRIPTOR = 2048  # 真类名再长也到不了这，超了是拿别名膨胀内存的
 
 # 解压上限。正常 multidex 单个 dex 很少超 32MiB，64MiB 已经很宽；
 # 总量 256MiB 是给 CI 留的命，超了跳过并警告。
@@ -125,6 +128,12 @@ class Match:
             return "low"
         if kinds & {"package", "manifest-class"}:
             return "high"
+        if kinds == {"so", "meta"}:
+            # 通用 key 名（PUSH_APPID 谁家自有推送都可能叫）不构成
+            # 第二证据，不能帮 .so 凑 high
+            keys = {e[5:] for e in self.evidence if e.startswith("meta:")}
+            if keys and keys <= GENERIC_META_KEYS:
+                return "medium"
         if len(kinds - {"meta-shared"}) >= 2:
             return "high"
         return "medium"
@@ -214,6 +223,35 @@ def load_dataset(path: str | Path | None = None) -> list[dict]:
         if sdk["privacy_url_scope"] not in ("sdk", "portal", "none"):
             raise ValueError(
                 f"{path}: {sdk['id']} privacy_url_scope must be sdk/portal/none")
+        # 列表字段只验了是 list，元素塞个 int 进去以前要等扫到一半
+        # 才 AttributeError 炸掉；空前缀/尾巴带点的前缀更阴，
+        # 不报错、静默漏报。指纹格式在这一次验清。
+        for fname in ("package_prefixes", "so_files", "meta_data_keys",
+                      "data_types"):
+            vals = sdk[fname]
+            if not all(isinstance(v, str) and v for v in vals):
+                raise ValueError(
+                    f"{path}: {sdk['id']} {fname} must be non-empty strings")
+            if len(set(vals)) != len(vals):
+                raise ValueError(f"{path}: {sdk['id']} {fname} has duplicates")
+        for prefix in sdk["package_prefixes"]:
+            if not re.fullmatch(r"[^\s./;\[\]-]+(\.[^\s./;\[\]-]+)*", prefix) \
+                    or ".." in prefix or prefix.endswith("."):
+                raise ValueError(
+                    f"{path}: {sdk['id']} bad package_prefix {prefix!r}")
+        for so in sdk["so_files"]:
+            if "/" in so or not so.endswith(".so"):
+                raise ValueError(f"{path}: {sdk['id']} bad so_file {so!r}")
+        for key in sdk["meta_data_keys"]:
+            if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in key):
+                raise ValueError(f"{path}: {sdk['id']} bad meta key {key!r}")
+        url = sdk["privacy_url"]
+        if url and not url.startswith("https://"):
+            # javascript:/data: 塞进申报表链接栏就是注入，数据集 PR 也得防
+            raise ValueError(f"{path}: {sdk['id']} privacy_url must be https")
+    ids = [sdk["id"] for sdk in data["sdks"]]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{path}: duplicate sdk id")
     return data["sdks"]
 
 
@@ -224,6 +262,11 @@ def _read_capped(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int,
     中央目录里的 file_size 可以撒谎，所以边读边数，数超了立刻停。
     单条目 CRC 坏/加密只跳过这一条，不连累整份扫描。
     """
+    if budget[0] >= MAX_TOTAL_BYTES:
+        warnings.append(
+            f"{info.filename} 已跳过：解压总量已达上限 {MAX_TOTAL_BYTES}。"
+            f"skipped oversized entry {info.filename}")
+        return None
     if info.file_size > cap:
         warnings.append(
             f"{info.filename} 解压后 {info.file_size} 字节，超过上限 {cap}，已跳过"
@@ -239,12 +282,17 @@ def _read_capped(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int,
                     break
                 total += len(chunk)
                 if total > cap or budget[0] + total > MAX_TOTAL_BYTES:
+                    # 解压的活已经干了就得记账：不记的话一百个模块
+                    # 各塞一个刚超 cap 的 dex，能把 64MiB 解一百遍，
+                    # 总量上限形同虚设
+                    budget[0] += total
                     warnings.append(
                         f"{info.filename} 解压超过上限，已跳过（zip bomb 或异常条目）。"
                         f"skipped oversized entry {info.filename}")
                     return None
                 chunks.append(chunk)
     except Exception as e:  # CRC 坏、加密条目、压缩方法不支持……
+        budget[0] += total  # CRC 是读到尾才发现的，活干了记账
         warnings.append(f"{info.filename} 读取失败已跳过：{e}")
         return None
     budget[0] += total
@@ -270,18 +318,33 @@ def _dex_descriptors(blob: bytes) -> list[str] | None:
     else:
         return None
     header_size = struct.unpack_from(fmt + "I", blob, 36)[0]
-    if header_size < 112:
+    if header_size != 112:
+        return None
+    # header 里写的 file_size 和实际对不上 = 截断/拼接的假 dex。
+    # 以前只验 type 表在界内，尾巴砍掉一半照样出 high。
+    if struct.unpack_from(fmt + "I", blob, 32)[0] != len(blob):
         return None
     string_ids_size, string_ids_off = struct.unpack_from(fmt + "II", blob, 56)
     type_ids_size, type_ids_off = struct.unpack_from(fmt + "II", blob, 64)
     if type_ids_size > MAX_TYPE_IDS or string_ids_size > MAX_TYPE_IDS * 4:
+        return None
+    if string_ids_size and string_ids_off < header_size:
+        return None
+    if type_ids_size and type_ids_off < header_size:
         return None
     if string_ids_off + string_ids_size * 4 > len(blob):
         return None
     if type_ids_off + type_ids_size * 4 > len(blob):
         return None
 
+    cache: dict[int, str | None] = {}
+
     def dex_string(idx: int) -> str | None:
+        # 一百万个 type_id 全指向同一条长描述符是现成的内存炸弹：
+        # 不缓存的话每条都重新解码一份。实测 20 万别名 = 12 亿字符。
+        if idx in cache:
+            return cache[idx]
+        cache[idx] = None  # 先占位，下面各 return 点不用逐个写缓存
         if idx >= string_ids_size:
             return None
         off = struct.unpack_from(fmt + "I", blob, string_ids_off + idx * 4)[0]
@@ -301,14 +364,20 @@ def _dex_descriptors(blob: bytes) -> list[str] | None:
         end = blob.find(b"\x00", pos, min(len(blob), pos + 8192))
         if end < 0:
             return None
-        return blob[pos:end].decode("utf-8", "replace")
+        cache[idx] = blob[pos:end].decode("utf-8", "replace")
+        return cache[idx]
 
     out: list[str] = []
+    seen: set[str] = set()
     for i in range(type_ids_size):
         desc_idx = struct.unpack_from(fmt + "I", blob, type_ids_off + i * 4)[0]
         s = dex_string(desc_idx)
-        if s and _DESCRIPTOR.fullmatch(s):
-            out.append(s[1:-1])  # 去掉 L 和 ;
+        if not s or len(s) > _MAX_DESCRIPTOR:
+            continue
+        m = _DESCRIPTOR.fullmatch(s)
+        if m and m.group(1) not in seen:
+            seen.add(m.group(1))
+            out.append(m.group(1))
     return out
 
 
@@ -332,10 +401,17 @@ def _axml_pool(blob, pos, size, header_size):
     if strings_start > size:
         return None
     out: list = [None] * count
+    cache: dict[int, str | None] = {}
     for i in range(count):
         rel = struct.unpack_from("<I", blob, offsets_at + i * 4)[0]
+        if rel in cache:
+            # 偏移表全指向同一条 8000 字字符串：不缓存就是
+            # 30 万份拷贝，96KB 的 manifest 解出 160MB
+            out[i] = cache[rel]
+            continue
         p = pos + strings_start + rel
         if p >= pos + size:
+            cache[rel] = None
             continue
         try:
             if utf8:
@@ -349,8 +425,10 @@ def _axml_pool(blob, pos, size, header_size):
                     blen = b
                     p += 1
                 if blen > 8192 or p + blen > pos + size:
+                    cache[rel] = None
                     continue
-                out[i] = blob[p:p + blen].decode("utf-8", "replace")
+                out[i] = cache[rel] = blob[p:p + blen].decode(
+                    "utf-8", "replace")
             else:
                 ln = struct.unpack_from("<H", blob, p)[0]
                 p += 2
@@ -359,9 +437,16 @@ def _axml_pool(blob, pos, size, header_size):
                         "<H", blob, p)[0]
                     p += 2
                 if ln > 8192 or p + ln * 2 > pos + size:
+                    cache[rel] = None
                     continue
-                out[i] = blob[p:p + ln * 2].decode("utf-16-le", "replace")
+                # 孤代理 decode 不报错、原样留在 str 里，后面写
+                # JSON/申报表文件时 utf-8 编码直接炸。换成 �，
+                # 和 JS TextDecoder 一个口径。
+                out[i] = cache[rel] = re.sub(
+                    "[\ud800-\udfff]", "\ufffd",
+                    blob[p:p + ln * 2].decode("utf-16-le", "replace"))
         except (IndexError, struct.error):
+            cache[rel] = None
             continue
     return out
 
@@ -385,19 +470,47 @@ def _resolve_class(name, pkg):
     return name
 
 
+# meta-data 能挂的父元素。组件只能挂 application 底下，
+# application/instrumentation 只能挂 manifest 底下。挂错地方的
+# service/meta-data 系统根本不注册，以前一律认，queries 里塞个
+# service 就能凑 manifest-class high。
+_META_PARENTS = {"application", "activity", "activity-alias", "service",
+                 "receiver", "provider", "instrumentation"}
+
+
+def _placement_ok(tag, parent_tag, parent_ok, is_root):
+    """元素位置合不合法（父元素本身也得在合法位置上）。"""
+    if is_root:
+        return tag == "manifest"
+    if not parent_ok:
+        return False
+    if tag in ("application", "instrumentation"):
+        return parent_tag == "manifest"
+    if tag in _COMPONENT_TAGS:
+        return parent_tag == "application"
+    if tag == "meta-data":
+        return parent_tag in _META_PARENTS
+    return True  # uses-sdk/queries/intent-filter 之类，位置不挑
+
+
 def _parse_axml(blob):
-    """二进制 Manifest -> (meta_keys, components, pool, broken) 或 None。
+    """二进制 Manifest -> (meta_keys, components, pool, broken, saw_el)。
 
     只认元素属性：meta-data 的 android:name 是 key，组件的
     android:name 是类名。池子里躺着的其它字符串一概不算。
-    畸形 chunk 跳过接着扫（broken=True），别一烂全烂——以前 JS 版
-    偏移表越界直接抛错，整单扫描陪葬。
+    属性命名空间要分清：name/targetActivity 必须是 android 命名
+    空间的（无命名空间的 name、app:name 系统都不认，以前无 ns
+    的放行是个洞），package 反过来必须是无命名空间的。元素本身
+    带异命名空间（foo:service）或挂错父元素（queries 里的
+    service）也不算，系统不会注册它。
+    畸形 chunk 跳过接着扫（broken=True），别一烂全烂。
     """
     if len(blob) < 8 or blob[:4] != b"\x03\x00\x08\x00":
         return None
     pool = None
     meta, comps, pkg = set(), set(), ""
     saw_el = broken = False
+    stack: list[tuple] = []  # (tag, placement_ok)
     pos = 8
     while pos + 8 <= len(blob):
         ctype, hdr, size = struct.unpack_from("<HHI", blob, pos)
@@ -409,16 +522,42 @@ def _parse_axml(blob):
                 pool = _axml_pool(blob, pos, size, hdr)
                 if pool is None:
                     broken = True
+            elif ctype == 0x0103 and pool is not None:  # end element
+                name_idx = struct.unpack_from("<I", blob, pos + 20)[0] \
+                    if size >= 24 else None
+                tag = pool[name_idx] if name_idx is not None \
+                    and name_idx < len(pool) else None
+                if stack and stack[-1][0] == tag:
+                    stack.pop()
+                elif tag in [t for t, _ in stack]:
+                    broken = True  # 嵌套对不上，弹到匹配处接着扫
+                    while stack and stack[-1][0] != tag:
+                        stack.pop()
+                    stack.pop()
+                else:
+                    broken = True
             elif ctype == 0x0102 and pool is not None:  # start element
                 saw_el = True
                 if size < 36:
                     broken = True
+                    stack.append((None, False))
                 else:
-                    name_idx = struct.unpack_from("<I", blob, pos + 20)[0]
+                    el_ns_idx, name_idx = struct.unpack_from(
+                        "<II", blob, pos + 16)
                     tag = pool[name_idx] if name_idx < len(pool) else None
+                    el_ns = pool[el_ns_idx] if el_ns_idx < len(pool) else None
+                    # 元素命名空间：无 ns 或 android ns 才认，
+                    # foo:service 这种系统当不认识的标签忽略
+                    ns_ok = el_ns_idx == 0xFFFFFFFF or not el_ns \
+                        or _is_android_ns(el_ns)
+                    parent_tag, parent_ok = stack[-1] if stack else (None, True)
+                    ok = ns_ok and tag is not None and _placement_ok(
+                        tag, parent_tag, parent_ok, not stack)
+                    if not stack and tag != "manifest":
+                        broken = True  # 根元素不是 manifest
                     astart, asize, acount = struct.unpack_from(
                         "<HHH", blob, pos + 24)
-                    attrs = {}
+                    attrs = {}  # (ns_kind, name) -> value
                     for a in range(acount):
                         ap = pos + 16 + astart + a * max(asize, 20)
                         if ap + 20 > pos + size:
@@ -427,41 +566,45 @@ def _parse_axml(blob):
                         ans, aname, araw = struct.unpack_from("<III", blob, ap)
                         atype = blob[ap + 15]
                         adata = struct.unpack_from("<I", blob, ap + 16)[0]
-                        # 属性名/值都得落在池子里，越界的当没这属性
                         if aname >= len(pool) or not pool[aname]:
                             continue
-                        # android:name 的 ns 得是 .../apk/res/android
-                        # 本尊；res-auto 也带 schemas.android.com 字样，
-                        # 光查子串会被 app:name 冒充
-                        if ans != 0xFFFFFFFF:
+                        if ans == 0xFFFFFFFF:
+                            kind = "none"
+                        else:
                             ns = pool[ans] if ans < len(pool) else None
-                            if not ns or not _is_android_ns(ns):
-                                continue
+                            if not ns:
+                                kind = "none"
+                            elif _is_android_ns(ns):
+                                kind = "android"
+                            else:
+                                continue  # app:name 之类不算
                         if araw != 0xFFFFFFFF and araw < len(pool):
                             val = pool[araw]
-                        elif atype == 3 and adata < len(pool):  # TYPE_STRING
+                        elif atype == 3 and adata < len(pool):
                             val = pool[adata]
                         else:
                             continue
-                        if val:
-                            attrs[pool[aname]] = val
-                    if tag == "manifest":
-                        pkg = attrs.get("package", pkg)
-                    elif tag == "meta-data" and attrs.get("name"):
-                        meta.add(attrs["name"])
-                    elif tag in _COMPONENT_TAGS:
-                        if attrs.get("name"):
-                            comps.add(attrs["name"])
-                        # activity-alias 真身在 targetActivity
-                        if attrs.get("targetActivity"):
-                            comps.add(attrs["targetActivity"])
+                        if val and (kind, pool[aname]) not in attrs:
+                            attrs[(kind, pool[aname])] = val
+                    if ok:
+                        if tag == "manifest":
+                            pkg = attrs.get(("none", "package"), pkg)
+                        elif tag == "meta-data" \
+                                and attrs.get(("android", "name")):
+                            meta.add(attrs[("android", "name")])
+                        elif tag in _COMPONENT_TAGS:
+                            if attrs.get(("android", "name")):
+                                comps.add(attrs[("android", "name")])
+                            if attrs.get(("android", "targetActivity")):
+                                comps.add(attrs[("android", "targetActivity")])
+                    stack.append((tag, ok))
         except (IndexError, struct.error):
             broken = True  # 这个 chunk 烂了，下一个接着来
         pos += size
     if pool is None:
         return None
     comps = {_resolve_class(c, pkg) for c in comps}
-    return meta, comps, {s for s in pool if s}, broken or not saw_el
+    return meta, comps, {s for s in pool if s}, broken or not saw_el, saw_el
 
 
 # AAB 的 manifest 是 protobuf（aapt2 Resources.proto 的 XmlNode），
@@ -476,7 +619,8 @@ MAX_PROTO_ELEMENTS = 100_000
 def _proto_fields(blob, start, end):
     """迭代一段 protobuf 消息的 (field, wire, value)。
 
-    varint 回 int，length-delimited 回 bytes 切片，32/64 位回
+    varint 回 int，length-delimited 回 memoryview 切片（不拷贝：
+    嵌套 64 层每层拷一份 16MiB 是现成的放大器），32/64 位回
     原始字节。结构烂了（截断、wire type 非法、field 0、varint
     超长）抛 ValueError，调用方整份放弃走 fallback——proto 没有
     AXML 那种 chunk 边界可以跳过烂的接着扫。
@@ -522,7 +666,7 @@ def _proto_varint(blob, pos, end):
 
 def _proto_str(raw):
     # proto3 的 string 必须是合法 UTF-8，烂了就是整份不可信
-    return raw.decode("utf-8")
+    return bytes(raw).decode("utf-8")
 
 
 def _parse_proto_manifest(blob):
@@ -535,6 +679,7 @@ def _parse_proto_manifest(blob):
     让调用方走 fallback，别把任意 proto 当清单读。
     """
     try:
+        blob = memoryview(blob)
         root = None
         for field, wire, value in _proto_fields(blob, 0, len(blob)):
             if field == 1 and wire == 2:
@@ -543,22 +688,25 @@ def _parse_proto_manifest(blob):
             return None
         meta, comps, pkg = set(), set(), ""
         # 显式栈迭代，嵌套再深也不爆 Python 递归
-        stack = [(root, 0)]
+        stack = [(root, 0, None, True)]
         elements = 0
         while stack:
-            raw, depth = stack.pop()
+            raw, depth, parent_tag, parent_ok = stack.pop()
             if depth > MAX_PROTO_DEPTH:
                 return None
             elements += 1
             if elements > MAX_PROTO_ELEMENTS:
                 return None
             tag = ""
+            el_ns = ""
             attrs = {}
             children = []
             for field, wire, value in _proto_fields(raw, 0, len(raw)):
                 if wire != 2:
                     continue
-                if field == 3:
+                if field == 2:
+                    el_ns = _proto_str(value)
+                elif field == 3:
                     tag = _proto_str(value)
                 elif field == 4:
                     ns = name = val = ""
@@ -571,31 +719,125 @@ def _parse_proto_manifest(blob):
                             name = _proto_str(av)
                         elif af == 3:
                             val = _proto_str(av)
-                    # 无 ns 的放行（manifest 的 package 就没 ns），
-                    # 有 ns 得是 android 本尊，和 AXML 版一个口径
-                    if name and val and (not ns or _is_android_ns(ns)):
-                        attrs[name] = val
+                    # 分清命名空间：package 是无 ns 的，
+                    # name/targetActivity 必须是 android ns 的，
+                    # app:name 和无 ns 的 name 系统都不认
+                    if name and val:
+                        if not ns:
+                            attrs.setdefault(("none", name), val)
+                        elif _is_android_ns(ns):
+                            attrs.setdefault(("android", name), val)
                 elif field == 5:
                     children.append(value)
-            if depth == 0:
-                if tag != "manifest":
-                    return None
-                pkg = attrs.get("package", pkg)
-            elif tag == "meta-data" and attrs.get("name"):
-                meta.add(attrs["name"])
-            elif tag in _COMPONENT_TAGS:
-                if attrs.get("name"):
-                    comps.add(attrs["name"])
-                if attrs.get("targetActivity"):
-                    comps.add(attrs["targetActivity"])
+            if depth == 0 and tag != "manifest":
+                return None
+            ns_ok = not el_ns or _is_android_ns(el_ns)
+            ok = ns_ok and _placement_ok(tag, parent_tag, parent_ok,
+                                         depth == 0)
+            if ok:
+                if tag == "manifest":
+                    pkg = attrs.get(("none", "package"), pkg)
+                elif tag == "meta-data" and attrs.get(("android", "name")):
+                    meta.add(attrs[("android", "name")])
+                elif tag in _COMPONENT_TAGS:
+                    if attrs.get(("android", "name")):
+                        comps.add(attrs[("android", "name")])
+                    if attrs.get(("android", "targetActivity")):
+                        comps.add(attrs[("android", "targetActivity")])
             for child in reversed(children):
                 # XmlNode 里 element=1 才是元素，text=2 是文本节点不算
                 for field, wire, value in _proto_fields(
                         child, 0, len(child)):
                     if field == 1 and wire == 2:
-                        stack.append((value, depth + 1))
+                        stack.append((value, depth + 1, tag, ok))
     except (ValueError, UnicodeDecodeError):
         return None
+    return meta, {_resolve_class(c, pkg) for c in comps}
+
+
+
+def _xml_attr(attrs: str, name: str):
+    """从标签属性串里抽一个属性值，属性名必须精确匹配。
+
+    以前 (?:android:)?name 的正则能被 app:name、username=
+    这种后缀蒙混，注释里的 meta-data 也照单全收。
+    """
+    m = re.search(r"(?<![\w:.-])" + re.escape(name) +
+                  r"\s*=\s*(?:\"([^\"]{1,512})\"|'([^']{1,512})')", attrs)
+    if not m:
+        return None
+    val = m.group(1) if m.group(1) is not None else m.group(2)
+    # XML 实体是真解析器会解的：UMENG&#95;APPKEY 就是 UMENG_APPKEY，
+    # 不解就是漏报；&amp; 最后解，免得 &amp;#95; 被二次展开
+    def _ent(mo):
+        body = mo.group(1)
+        if body.startswith("#x"):
+            return chr(int(body[2:], 16)) if int(body[2:], 16) < 0x110000 \
+                else mo.group(0)
+        if body.startswith("#"):
+            return chr(int(body[1:])) if int(body[1:]) < 0x110000 \
+                else mo.group(0)
+        return {"lt": "<", "gt": ">", "quot": '"', "apos": "'"}.get(
+            body, mo.group(0))
+    val = re.sub(r"&(#x[0-9a-fA-F]+|#\d+|lt|gt|quot|apos);", _ent, val)
+    return val.replace("&amp;", "&")
+
+
+def _parse_plain_manifest(text: str):
+    """apktool 明文 XML -> (meta_keys, components)。
+
+    不引 XML 解析器（内部实体展开是另一口锅），手写 token 扫描：
+    先剥注释/CDATA/处理指令/DOCTYPE（里面的标签不算数），再按
+    引号感知的标签正则走栈，命名空间和父元素位置的口径和
+    AXML/proto 版一致。属性值里带 > 或假标签也骗不过去。
+    """
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    text = re.sub(r"<!\[CDATA\[.*?\]\]>", "", text, flags=re.S)
+    text = re.sub(r"<\?.*?\?>", "", text, flags=re.S)
+    text = re.sub(r"<!DOCTYPE(?:[^>\[]|\[.*?\])*>", "", text, flags=re.S)
+    meta, comps, pkg = set(), set(), ""
+    stack = []  # (tag, placement_ok, default_ns, android_prefix_ns)
+    for m in re.finditer(
+            r"<(/?)([A-Za-z_][\w:.-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*?)(/?)>",
+            text):
+        closing, tag, attrs, self_closing = m.groups()
+        if closing:
+            names = [t for t, _, _, _ in stack]
+            if tag in names:
+                while stack and stack[-1][0] != tag:
+                    stack.pop()
+                stack.pop()
+            continue
+        parent_tag, parent_ok, parent_ns, parent_android = \
+            stack[-1] if stack else (None, True, "", None)
+        default_ns = _xml_attr(attrs, "xmlns")
+        if default_ns is None:
+            default_ns = parent_ns
+        android_ns = _xml_attr(attrs, "xmlns:android")
+        if android_ns is None:
+            android_ns = parent_android
+        # 带前缀的标签（foo:service）、默认命名空间是异类的，
+        # 或 android 前缀被绑到别的 URI 上（xmlns:android="urn:evil"
+        # 时 android:name 就不是系统认的那个属性），都不算
+        ns_ok = ":" not in tag and (not default_ns
+                                    or _is_android_ns(default_ns)) \
+            and (android_ns is None or _is_android_ns(android_ns))
+        ok = ns_ok and _placement_ok(tag, parent_tag, parent_ok,
+                                     not stack)
+        if ok:
+            if tag == "manifest":
+                pkg = _xml_attr(attrs, "package") or pkg
+            elif tag == "meta-data":
+                name = _xml_attr(attrs, "android:name")
+                if name:
+                    meta.add(name)
+            elif tag in _COMPONENT_TAGS:
+                for attr in ("android:name", "android:targetActivity"):
+                    name = _xml_attr(attrs, attr)
+                    if name:
+                        comps.add(name)
+        if not self_closing:
+            stack.append((tag, ok, default_ns, android_ns))
     return meta, {_resolve_class(c, pkg) for c in comps}
 
 
@@ -610,13 +852,16 @@ def _manifest_info(blob, warnings):
         return set(), set()
     parsed = _parse_axml(blob)
     if parsed is not None:
-        meta, comps, pool, broken = parsed
+        meta, comps, pool, broken, saw_el = parsed
         if broken:
             warnings.append(
                 "AndroidManifest.xml 结构畸形/不完整（无元素或 chunk 损坏），"
                 "meta-key/组件证据可能漏报。malformed manifest")
-            if not meta and not comps:
-                return pool, set()  # 只剩池子，key 还能捞，类名不算
+            if not saw_el and not meta and not comps:
+                # 只剩池子（元素全被截掉）key 还能捞；元素在但
+                # 位置/命名空间不合法时不许退回池子，不然塞个
+                # 假 service 再附个烂 chunk 就把 key 捞回来了
+                return pool, set()
         return meta, comps
     if blob[:4] == b"\x03\x00\x08\x00":
         warnings.append(
@@ -632,26 +877,7 @@ def _manifest_info(blob, warnings):
             return proto
     text = blob.decode("utf-8", "replace")
     if text.lstrip("\ufeff \t\r\n").startswith("<") and "manifest" in text:
-        # apktool 的明文 XML：只抽 meta-data/组件标签的 name 属性，
-        # 别的属性值（value 里写个类名）不算
-        pkg_m = re.search(r"""<manifest\b[^>]*\bpackage\s*=\s*["']([^"']*)["']""", text)
-        pkg = pkg_m.group(1) if pkg_m else ""
-        meta, comps = set(), set()
-        for m in re.finditer(
-                r"<(meta-data|activity-alias|activity|service|receiver|"
-                r"provider|application|instrumentation)\b([^>]*)>", text):
-            nm = re.search(r"""(?:android:)?name\s*=\s*["']([^"']{1,512})["']""",
-                           m.group(2))
-            if nm and m.group(1) == "meta-data":
-                meta.add(nm.group(1))
-            elif nm:
-                comps.add(_resolve_class(nm.group(1), pkg))
-            ta = re.search(
-                r"""(?:android:)?targetActivity\s*=\s*["']([^"']{1,512})["']""",
-                m.group(2))
-            if ta:
-                comps.add(_resolve_class(ta.group(1), pkg))
-        return meta, comps
+        return _parse_plain_manifest(text)
     warnings.append(
         "AndroidManifest.xml 无法解析（AXML/明文 XML/protobuf 都不是或已损坏），"
         "退回字符串扫描，meta-key 可能漏报、组件类名不计证据。"
@@ -659,20 +885,55 @@ def _manifest_info(blob, warnings):
     return _strings(blob), set()
 
 
-def _is_elf(blob: bytes, abi: str) -> bool:
-    """验 ELF 头：魔数、class、e_machine 和目录 abi 对得上。
+# abi -> (ELF class, e_machine)：arm64/x86_64/mips64 是 64 位，
+# 其余 32 位。光对 e_machine 不够，64 位头塞进 armeabi 目录
+# 以前也算数（mips/mips64 的 e_machine 还一样，全靠 class 分）。
+_ABI_ELF = {
+    "arm64-v8a": (2, 183), "armeabi-v7a": (1, 40), "armeabi": (1, 40),
+    "x86": (1, 3), "x86_64": (2, 62), "mips": (1, 8), "mips64": (2, 8),
+}
 
-    0 字节空 .so、随便写几个字节的假 .so 以前都算证据，
-    空 libBugly.so + 一个 meta-key 就能凑 high。
+
+def _is_elf(head: bytes, abi: str, file_size: int | None = None) -> bool:
+    """验 ELF 头：魔数、class/e_machine 对 abi、ET_DYN、程序头表在文件内。
+
+    以前 20 字节的假头（ET_REL 的 .o 改名都行）就算 .so 证据，
+    配个 meta-key 直接凑 high。真 .so 是 ET_DYN 且必有程序头表，
+    这两条卡住，伪造成本就不是写几个字节了。head 只读了头
+    64 字节，程序头表是否落在文件内拿 file_size 验。
     """
-    if len(blob) < 20 or blob[:4] != b"\x7fELF":
+    if len(head) < 20 or head[:4] != b"\x7fELF":
         return False
-    if blob[4] not in (1, 2) or blob[5] not in (1, 2):
+    ei_class, ei_data, ei_version = head[4], head[5], head[6]
+    if ei_class not in (1, 2) or ei_data not in (1, 2) or ei_version != 1:
         return False
-    fmt = "<" if blob[5] == 1 else ">"
-    machine = struct.unpack_from(fmt + "H", blob, 18)[0]
-    return machine == _ABI_MACHINE.get(abi, machine)
-
+    if _ABI_ELF.get(abi, (ei_class, None))[0] != ei_class:
+        return False
+    ehsize = 64 if ei_class == 2 else 52
+    if len(head) < ehsize:
+        return False
+    fmt = "<" if ei_data == 1 else ">"
+    e_type, machine = struct.unpack_from(fmt + "HH", head, 16)
+    if e_type != 3:  # ET_DYN，.o 是 ET_REL=1
+        return False
+    if machine != _ABI_ELF.get(abi, (ei_class, machine))[1]:
+        return False
+    if ei_class == 2:
+        phoff = struct.unpack_from(fmt + "Q", head, 32)[0]
+        phentsize, phnum = struct.unpack_from(fmt + "HH", head, 54)
+        real_ehsize = struct.unpack_from(fmt + "H", head, 52)[0]
+    else:
+        phoff = struct.unpack_from(fmt + "I", head, 28)[0]
+        phentsize, phnum = struct.unpack_from(fmt + "HH", head, 42)
+        real_ehsize = struct.unpack_from(fmt + "H", head, 40)[0]
+    if real_ehsize != ehsize or phoff == 0 or phnum == 0:
+        return False
+    if phentsize != (56 if ei_class == 2 else 32):
+        return False
+    if file_size is not None and phnum < 0xFFFF \
+            and phoff + phnum * phentsize > file_size:
+        return False
+    return True
 
 def _unknown_prefixes(descriptors: list[str], sdks: list[dict]) -> list[dict]:
     """发现数据集未收录的包前缀候选。
@@ -786,15 +1047,20 @@ def _classify_entry(name: str, is_aab: bool):
     lib/<abi>/（base 和动态功能模块一视同仁）。两种格式里
     assets/、root/、BUNDLE-METADATA/ 下的同名文件都不算——
     Android 不会从那儿加载 dex/.so，塞进去的只能是假证据。
+    dex 编号只认 classes.dex 和 classes2.dex 起：classes0/1/01
+    系统根本不加载，以前塞个 classes1.dex 就能凑 package high。
     """
     parts = name.split("/")
     base = parts[-1]
     if is_aab:
         module = parts[0]
-        if module in ("BUNDLE-METADATA", "META-INF") or len(parts) < 3:
+        # 模块名是 split 名，字符集就字母数字下划线连字符；
+        # ../dex/classes.dex 这种路径穿越式条目不算模块
+        if module in ("BUNDLE-METADATA", "META-INF") or len(parts) < 3 \
+                or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", module):
             return None, None, None
         if (len(parts) == 3 and parts[1] == "dex"
-                and re.fullmatch(r"classes\d*\.dex", base)):
+                and re.fullmatch(r"classes(?:[2-9]|[1-9]\d+)?\.dex", base)):
             return "dex", None, module
         if (len(parts) == 3 and parts[1] == "manifest"
                 and base == "AndroidManifest.xml"):
@@ -807,17 +1073,30 @@ def _classify_entry(name: str, is_aab: bool):
     if (len(parts) == 3 and parts[0] == "lib" and parts[1] in _ABI_MACHINE
             and base.lower().endswith(".so")):
         return "so", parts[1], None
-    if len(parts) == 1 and re.fullmatch(r"classes\d*\.dex", base):
+    if len(parts) == 1 and re.fullmatch(r"classes(?:[2-9]|[1-9]\d+)?\.dex", base):
         return "dex", None, None
     if name == "AndroidManifest.xml":
         return "manifest", None, None
     return None, None, None
 
 
+def _glob_match(pattern: str, name: str) -> bool:
+    """so_files 的 glob：只有 * 和 ? 是通配，其余字面。
+
+    以前用 fnmatch：Windows 上大小写不敏感（libbugly.so 能命中
+    libBugly.so）、[BX] 是字符类，JS 版两样都不是，同一包两边
+    结果不一样。口径统一成大小写敏感、[] 字面。
+    """
+    rx = re.escape(pattern).replace(r"\*", r"[\s\S]*") \
+        .replace(r"\?", r"[\s\S]")
+    return re.fullmatch(rx, name) is not None
+
+
 def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
     """扫一个 APK 或 AAB（靠内容认：有 BundleConfig.pb 就是 AAB）。"""
     warnings: list[str] = []
     descriptors: list[str] = []
+    descriptor_set: set[str] = set()
     meta_keys: set[str] = set()
     components: set[str] = set()
     so_files: set[str] = set()
@@ -835,7 +1114,21 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
         # AAB 靠 BundleConfig.pb 认，不靠扩展名：改名成 .apk 的
         # bundle 一样扫得动；反过来 APK 里塞个 base/dex 冒充
         # bundle 证据，没 BundleConfig.pb 就不认模块路径。
-        is_aab = "BundleConfig.pb" in names
+        # 但光有 BundleConfig.pb 也不够：往 APK 根目录塞一个空的
+        # BundleConfig.pb，以前整个包就被当 AAB、根目录 dex 全
+        # 不扫，SDK 整片漏报——这是现成的藏匿手法。根目录有 APK
+        # 结构（manifest/dex/lib）就按 APK 扫并警告，真 AAB 根
+        # 目录不会有这些。
+        root_apk = any(_classify_entry(n, False)[0] for n in names)
+        is_aab = "BundleConfig.pb" in names and not root_apk
+        if "BundleConfig.pb" in names and root_apk:
+            warnings.append(
+                "有 BundleConfig.pb 但根目录也有 APK 结构"
+                "（AndroidManifest.xml/classes*.dex/lib），按 APK 扫描，"
+                "模块路径下的文件未扫描；真 AAB 根目录不会有这些，"
+                "请确认文件没被动过手脚。"
+                "BundleConfig.pb present but root looks like an APK, "
+                "scanned as APK")
         seen: set[str] = set()
         for info in infos:
             name = info.filename
@@ -843,7 +1136,7 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
             if name in seen:
                 # 重复条目只认第一份；dex/manifest 重复多半是塞假货，
                 # 别静默吞了
-                if kind in ("dex", "manifest"):
+                if kind in ("dex", "manifest", "so"):
                     warnings.append(f"重复条目 {name}，只扫第一份。")
                 continue
             seen.add(name)
@@ -860,7 +1153,7 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
                 except Exception as e:
                     warnings.append(f"{name} 读取失败已跳过：{e}")
                     continue
-                if _is_elf(head, abi):
+                if _is_elf(head, abi, info.file_size):
                     so_files.add(base)
                 else:
                     warnings.append(f"{name} 不是合法 ELF（空文件或伪造），不计为证据。")
@@ -875,7 +1168,12 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
                         f"{name} 不是合法 dex（假文件/截断/加固壳），已忽略，"
                         f"其中 SDK 可能漏报。")
                 else:
-                    descriptors.extend(descs)
+                    # 边扫边去重：一百个模块各放一份同样的类表，
+                    # 全攒到最后再去重是白占内存
+                    for d in descs:
+                        if d not in descriptor_set:
+                            descriptor_set.add(d)
+                            descriptors.append(d)
             elif kind == "manifest":
                 manifest_seen = True
                 blob = _read_capped(zf, info, MAX_MANIFEST_BYTES, budget, warnings)
@@ -913,7 +1211,6 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
             "未找到 AndroidManifest.xml：meta-key/组件类名无法检测，"
             "结果可能不完整。no manifest found")
 
-    descriptors = list(dict.fromkeys(descriptors))  # multidex 重复类去重
 
     # 包名命中按前两段分桶：以前 ~90 条前缀 × 全部类逐个扫，
     # 大 dex 直接秒级。桶里通常没几个类。
@@ -945,6 +1242,8 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
     for sdk in sdks:
         evidence: list[str] = []
         for prefix in sdk.get("package_prefixes", []):
+            if not prefix:
+                continue  # 空前缀能被相对组件名凑出祖先 ""，别认
             if package_hit(prefix):
                 evidence.append(f"package:{prefix}")
             elif manifest_hit(prefix):
@@ -953,13 +1252,14 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
             # so_files 支持 glob：高德这种把版本号写进文件名的
             # （libAMapSDK_MAP_v7_9_0.so）写成 libAMapSDK_MAP_v*.so。
             # 通用库黑名单看命中的实际文件名，glob 绕不过去。
-            for hit in sorted(fnmatch.filter(so_files, so)):
+            for hit in sorted(f for f in so_files if _glob_match(so, f)):
                 if hit in GENERIC_SO or so in GENERIC_SO:
                     continue
                 evidence.append(f"so:{hit}")
         for key in sdk.get("meta_data_keys", []):
             if key in meta_keys:
                 evidence.append(f"meta:{key}")
+        evidence = list(dict.fromkeys(evidence))
         if evidence:
             matches.append(Match(sdk=sdk, evidence=evidence))
 
@@ -1061,7 +1361,10 @@ scan_aab = scan_apk
 scan_aab_detailed = scan_apk_detailed
 
 
-_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+# U+2028/U+2029/U+0085 在不少渲染器里是换行，能伪造申报行；
+# U+202E 和 bidi 隔离符能把文字方向搅反（Trojan Source 那套）。
+_CTRL = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029\u202a-\u202e"
+                   r"\u2066-\u2069\ufeff]")
 
 
 def _esc(text: str) -> str:
@@ -1237,7 +1540,9 @@ def _privacy_cell(sdk: dict) -> str:
     没链接的标待补充。老数据集没 scope 字段时按 portal 保守处理。
     """
     url = sdk.get("privacy_url") or ""
-    if not url:
+    if not url or not url.startswith("https://"):
+        # 数据集校验挡一层，这里再挡一层：绕过 load_dataset
+        # 直接传 dict 进来时 javascript: 也进不了申报表
         return "待补充（请填官方隐私政策链接）"
     if sdk.get("privacy_url_scope", "portal") == "sdk":
         return url

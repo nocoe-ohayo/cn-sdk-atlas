@@ -98,7 +98,7 @@ dex 只看 header 里的 `string_ids` / `type_ids`，拿包名前缀去对 type 
 
 manifest 读 meta-data 和组件（activity/service/receiver/provider）的 `android:name`。字符串池里躺着一个带点的字符串不算。组件名一般混淆后还活着，dex 包名全没了就靠它兜底。
 
-aab 不一样。靠内容认格式（zip 里有没有 `BundleConfig.pb`），不看扩展名。它的 manifest 不是 binary XML，是 aapt2 的 protobuf `XmlNode`，所以手写了个小的 wire parser，还是零依赖。证据规则跟 apk 一样：`assets/`、`root/`、`BUNDLE-METADATA/` 不算，Android 不从那儿加载代码。
+aab 不一样。靠内容认格式（zip 里有没有 `BundleConfig.pb`），不看扩展名。根目录同时有 apk 那套结构的话按 apk 扫——往 apk 里塞个空 `BundleConfig.pb` 想让扫描器瞎掉，这招试过了，不行。它的 manifest 不是 binary XML，是 aapt2 的 protobuf `XmlNode`，所以手写了个小的 wire parser，还是零依赖。证据规则跟 apk 一样：`assets/`、`root/`、`BUNDLE-METADATA/` 不算，Android 不从那儿加载代码。
 
 解压全程流式带上限（单个 dex 64MiB，总共 256MiB），zip bomb 跳过加警告，不把你 CI 炸了。
 
@@ -133,7 +133,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 93 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 122 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
