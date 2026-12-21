@@ -1,0 +1,61 @@
+"""cn-sdk-atlas CLI.
+
+用法:
+    python -m cn_sdk_atlas scan app.apk
+    python -m cn_sdk_atlas scan app.apk --format json
+    python -m cn_sdk_atlas list          # 看看数据集里都有啥
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+from .detector import load_dataset, scan_apk, to_json, to_markdown
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="cn-sdk-atlas",
+        description="Detect Chinese third-party SDKs inside an APK. "
+        "检测 APK 里集成的国产第三方 SDK。",
+    )
+    parser.add_argument("--data", help="path to sdks.json (default: bundled dataset)")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_scan = sub.add_parser("scan", help="scan an APK and print a Markdown table")
+    p_scan.add_argument("apk", help="path to .apk file")
+    p_scan.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p_scan.add_argument("-o", "--output", help="write result to file instead of stdout")
+
+    sub.add_parser("list", help="list all SDKs in the dataset")
+
+    args = parser.parse_args(argv)
+    sdks = load_dataset(args.data)
+
+    if args.cmd == "list":
+        for s in sorted(sdks, key=lambda x: (x["category"], x["id"])):
+            print(f"{s['id']:<24} {s['name_zh']}  [{s['category']}]  {s['vendor']}")
+        print(f"\n{len(sdks)} SDKs in dataset.")
+        return 0
+
+    apk = Path(args.apk)
+    if not apk.exists():
+        print(f"error: {apk} not found", file=sys.stderr)
+        return 2
+    try:
+        matches = scan_apk(apk, sdks)
+    except Exception as e:  # zip 坏了之类的，别甩 traceback 给用户
+        print(f"error: failed to read {apk}: {e}", file=sys.stderr)
+        return 2
+
+    out = to_json(matches) if args.format == "json" else to_markdown(matches, apk.name)
+    if args.output:
+        Path(args.output).write_text(out, encoding="utf-8")
+        print(f"wrote {args.output} ({len(matches)} SDKs)")
+    else:
+        print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
