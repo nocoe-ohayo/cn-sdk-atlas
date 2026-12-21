@@ -74,6 +74,8 @@ print(to_markdown(matches, "app.apk"))
 
 交表之前自己核一遍，bro。真的。商店因为链接填错打回来的人多了去了，不差你一个。
 
+填表填烦了就去看一会儿 nachoneko。回来还得填。没用，但心情好点。
+
 隐私政策链接这块我也不装。63 条里，33 条是真能对上那个 SDK 的开发者平台政策页（友盟、个推、极光、高德那种，写了每个 SDK 收集啥字段的；同厂商几条共用一页很正常），27 条只是厂商的隐私门户或者公司级政策（比如 `privacy.qq.com` 根路径，腾讯系 12 个 SDK 共用），剩下 3 条还没核实，干脆留空。每条都带 `privacy_url_scope`（`sdk` / `portal` / `none`）标明是哪种，申报表里门户链接会写「厂商隐私门户，非 SDK 专属页，请核实」，没核实的写「待补充」。拿门户根路径冒充 SDK 专属页骗你没意思，链接填错被拒得更快。
 
 aab 也是。支持是真支持，`base/` 和 dynamic feature module 都扫，藏在 feature module 里的 SDK 一样要申报，这个没躲。但说实话，aab 的测试包是我照着文档布局和 aapt2 proto schema 自己构造的，没拿真实上架 Play 的 bundle 验过。你的真 `.aab` 扫出怪结果，开 issue 告诉我里面长啥样。
