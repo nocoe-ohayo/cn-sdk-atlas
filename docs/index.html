@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cn-sdk-atlas — 浏览器本地扫描 APK 里的国产 SDK</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "PingFang SC", sans-serif;
+         max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; }
+  #drop { border: 2px dashed #888; border-radius: 12px; padding: 3rem 1rem;
+          text-align: center; cursor: pointer; }
+  #drop.over { border-color: #2f7; background: rgba(47,255,119,.08); }
+  table { border-collapse: collapse; width: 100%; margin-top: 1rem; font-size: .92em; }
+  th, td { border: 1px solid #8886; padding: .4rem .6rem; text-align: left;
+           vertical-align: top; word-break: break-all; }
+  .high { color: #1a7f37; font-weight: 600; }
+  .medium { color: #b58900; font-weight: 600; }
+  .low { color: #888; }
+  .warn { color: #b58900; }
+  code { font-size: .9em; }
+</style>
+</head>
+<body>
+<h1>cn-sdk-atlas</h1>
+<p>把 APK 拖进来，看看里面集成了哪些国产第三方 SDK（友盟、极光、个推、
+穿山甲、百度/高德地图……共 56 个指纹）。</p>
+<p><strong>零上传</strong>：文件只在你浏览器本地解析，不发任何请求。
+原理和 CLI 版一致——dex 类型表包名、<code>lib/</code> 下的 .so、
+Manifest 组件类名与 meta-data key。</p>
+
+<div id="drop">拖拽 .apk 到这里，或点击选择文件
+  <input type="file" id="file" accept=".apk" hidden>
+</div>
+<div id="out"></div>
+
+<p><small>指纹匹配仅供参考，申报前请人工核对。21/56 个 SDK 只有包名指纹，
+APK 混淆/加固后会漏报。源码与 CLI：
+<a href="https://github.com/nocoe-ohayo/cn-sdk-atlas">github.com/nocoe-ohayo/cn-sdk-atlas</a></small></p>
+
+<script src="scanner.js"></script>
+<script>
+"use strict";
+const drop = document.getElementById("drop");
+const fileInput = document.getElementById("file");
+const out = document.getElementById("out");
+let sdks = null;
+
+fetch("sdks.json").then(r => r.json()).then(d => { sdks = d.sdks; })
+  .catch(() => { out.textContent = "数据集 sdks.json 加载失败"; });
+
+drop.addEventListener("click", () => fileInput.click());
+drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", e => {
+  e.preventDefault(); drop.classList.remove("over");
+  if (e.dataTransfer.files[0]) handle(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener("change", () => {
+  if (fileInput.files[0]) handle(fileInput.files[0]);
+});
+
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text != null) n.textContent = text;  // 一律 textContent，APK 里塞什么都注入不了
+  if (cls) n.className = cls;
+  return n;
+}
+
+async function handle(file) {
+  out.replaceChildren(el("p", "扫描中… " + file.name));
+  if (!sdks) { out.replaceChildren(el("p", "数据集还没加载完，稍等再试")); return; }
+  try {
+    const buf = await file.arrayBuffer();
+    const { matches, warnings } = await scanApk(buf, sdks);
+    const frag = document.createDocumentFragment();
+    frag.append(el("h2", file.name + "：检测到 " + matches.length + " 个 SDK"));
+    if (matches.length) {
+      const table = el("table");
+      const head = el("tr");
+      for (const h of ["SDK", "厂商", "类别", "置信度", "证据", "数据类型"])
+        head.append(el("th", h));
+      table.append(head);
+      for (const m of matches) {
+        const tr = el("tr");
+        tr.append(el("td", m.sdk.name_zh + " (" + m.sdk.name_en + ")"));
+        tr.append(el("td", m.sdk.vendor));
+        tr.append(el("td", m.sdk.category));
+        tr.append(el("td", m.confidence_label, m.confidence));
+        tr.append(el("td", m.evidence.join(", ")));
+        tr.append(el("td", (m.sdk.data_types || []).join(", ")));
+        table.append(tr);
+      }
+      frag.append(table);
+    } else {
+      frag.append(el("p", "未检测到已知国产 SDK。注意：混淆/加固的包会整片漏报，"
+        + "「未检测到」不等于没集成。"));
+    }
+    for (const w of warnings) frag.append(el("p", "⚠️ " + w, "warn"));
+    out.replaceChildren(frag);
+  } catch (e) {
+    out.replaceChildren(el("p", "扫描失败：" + e.message));
+  }
+}
+</script>
+</body>
+</html>

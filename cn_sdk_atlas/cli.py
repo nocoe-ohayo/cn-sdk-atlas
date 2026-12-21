@@ -3,14 +3,22 @@
 用法:
     python -m cn_sdk_atlas scan app.apk
     python -m cn_sdk_atlas scan app.apk --format json
+    python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas list          # 看看数据集里都有啥
+
+退出码: 0 正常（或没触发 --fail-on）; 1 触发 --fail-on;
+2 参数/文件/数据集错误。
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-from .detector import load_dataset, scan_apk, to_declaration, to_json, to_markdown
+from .detector import (
+    _esc, load_dataset, scan_apk_detailed, to_declaration, to_json, to_markdown,
+)
+
+_CONF_RANK = {"low": 1, "medium": 2, "high": 3}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,6 +35,10 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("apk", help="path to .apk file")
     p_scan.add_argument("--format", choices=["markdown", "json", "declaration"], default="markdown")
     p_scan.add_argument("-o", "--output", help="write result to file instead of stdout")
+    p_scan.add_argument(
+        "--fail-on", choices=["low", "medium", "high"], default=None,
+        help="exit 1 if any SDK is detected at or above this confidence "
+             "(CI gate; 检测到该置信度及以上的 SDK 时退出码 1)")
     p_scan.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
 
@@ -43,7 +55,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "list":
         for s in sorted(sdks, key=lambda x: (x["category"], x["id"])):
-            print(f"{s['id']:<24} {s['name_zh']}  [{s['category']}]  {s['vendor']}")
+            print(f"{_esc(s['id']):<24} {_esc(s['name_zh'])}  "
+                  f"[{_esc(s['category'])}]  {_esc(s['vendor'])}")
         print(f"\n{len(sdks)} SDKs in dataset.")
         return 0
 
@@ -51,14 +64,29 @@ def main(argv: list[str] | None = None) -> int:
     if not apk.exists():
         print(f"error: {apk} not found", file=sys.stderr)
         return 2
+    if args.output:
+        # -o 写回输入 APK / 数据集本身等于自毁，以前真能把 APK 覆盖掉
+        out_path = Path(args.output).resolve()
+        protected = [apk.resolve()]
+        if args.data:
+            protected.append(Path(args.data).resolve())
+        if out_path in protected:
+            print(f"error: refusing to overwrite input file {args.output}",
+                  file=sys.stderr)
+            return 2
     try:
-        matches = scan_apk(apk, sdks)
+        result = scan_apk_detailed(apk, sdks)
     except Exception as e:  # zip 坏了之类的，别甩 traceback 给用户
         print(f"error: failed to read {apk}: {e}", file=sys.stderr)
         return 2
+    matches, warnings = result.matches, result.warnings
+    for w in warnings:
+        print(f"warning: {_esc(w)}", file=sys.stderr)
 
-    out = {"json": to_json, "declaration": lambda m: to_declaration(m, apk.name)}.get(
-        args.format, lambda m: to_markdown(m, apk.name))(matches)
+    out = {
+        "json": lambda: to_json(matches, warnings),
+        "declaration": lambda: to_declaration(matches, apk.name, warnings),
+    }.get(args.format, lambda: to_markdown(matches, apk.name, warnings))()
     if args.output:
         try:
             Path(args.output).write_text(out, encoding="utf-8")
@@ -68,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"wrote {args.output} ({len(matches)} SDKs)")
     else:
         print(out)
+    if args.fail_on and any(
+            _CONF_RANK[m.confidence] >= _CONF_RANK[args.fail_on] for m in matches):
+        return 1
     return 0
 
 

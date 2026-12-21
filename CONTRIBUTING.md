@@ -9,7 +9,12 @@ fingerprints, extra `.so` names or meta-data keys.
 
 1. 在 `data/sdks.json` 的 `sdks` 数组里加一条，字段照现有条目抄：
    `id`（小写连字符）、`name_zh`、`name_en`、`vendor`、`category`、
-   `package_prefixes`、`so_files`、`meta_data_keys`、`data_types`。
+   `package_prefixes`、`so_files`、`meta_data_keys`、`data_types`、
+   `purpose`（申报表使用目的）、`privacy_url`、`privacy_url_scope`
+   （`sdk`/`portal`/`none`，门户根路径不许标 `sdk`）。
+   改完把 `data/sdks.json` 同步复制到 `cn_sdk_atlas/data/sdks.json`
+   （pip 包内副本）和 `docs/sdks.json`（浏览器 demo 用），
+   测试会查三份一致。
 2. 至少给一个能匹配的指纹（包名前缀优先，最可靠）。
 3. PR 描述里附出处：官方接入文档链接，或 jadx / `aapt dump xmltree`
    的截图。没有出处的指纹我不敢合，怕误报害人申报出错。

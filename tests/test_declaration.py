@@ -33,7 +33,7 @@ class TestDeclaration(unittest.TestCase):
                 for line in out.splitlines() if line.startswith("| ")
                 and "SDK 名称" not in line and "---" not in line}
         self.assertIn("high", rows["极光推送"])
-        self.assertIn("medium（仅 .so/meta-key 命中，请人工确认）", rows["Bugly 崩溃"])
+        self.assertIn("medium（仅 .so 命中，请人工确认）", rows["Bugly 崩溃"])
 
     def test_portal_privacy_url_annotated_not_passed_off(self):
         # bugly 的链接是 privacy.qq.com 门户根路径，不是 SDK 专属页，

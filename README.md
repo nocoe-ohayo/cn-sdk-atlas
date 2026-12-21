@@ -48,9 +48,17 @@ python3 -m cn_sdk_atlas scan your-app.apk
 ```bash
 python3 -m cn_sdk_atlas scan app.apk --format declaration  # 工信部/商店申报清单（五栏+置信度）
 python3 -m cn_sdk_atlas scan app.apk --format json   # 给程序吃的
-python3 -m cn_sdk_atlas scan app.apk -o report.md    # 写到文件
+python3 -m cn_sdk_atlas scan app.apk -o report.md    # 写到文件（拒绝覆盖 APK/数据集本身）
+python3 -m cn_sdk_atlas scan app.apk --fail-on medium  # CI 门禁：检出 medium+ 退出码 1
 python3 -m cn_sdk_atlas list                          # 数据集里都有啥
 ```
+
+不想装 Python 的话有浏览器版：[`docs/index.html`](docs/index.html)
+拖拽 APK 进去本地扫，零上传（GitHub Pages 开启后就是在线 demo）。
+和 CLI 同一套规则、同一份数据集，测试保证两边一致。
+
+退出码：`0` 正常 / 没触发 `--fail-on`，`1` 触发 `--fail-on`，
+`2` 参数、文件或数据集错误。
 
 `--format declaration` 直接吐申报表那五栏：SDK 名称 / 提供方 /
 使用目的 / 收集个人信息类型 / 隐私政策链接，外加一栏检测置信度，
@@ -80,20 +88,29 @@ print(to_markdown(matches, "app.apk"))
 
 APK 本质是个 zip，不需要反编译：
 
-- `classes*.dex` 里扫类名字符串，匹配包名前缀（`Lcom/umeng/...` 这种）
-- `lib/` 下面看 `.so` 文件名
-- `AndroidManifest.xml` 字符串池里找 meta-data key（utf-8 / utf-16 都扫）
+- `classes*.dex` 解析 header 的 `string_ids`/`type_ids`，只认类型表里
+  的类描述符匹配包名前缀。字符串常量里写个类名不算证据——以前全 dex
+  扫字符串，真实 dex 的长度前缀还会把标志性类名粘连漏报。
+- `lib/<abi>/` 下看 `.so` 文件名，并验 ELF 头（0 字节空文件、
+  assets 里塞的假 .so 不算）。
+- `AndroidManifest.xml` 解析字符串池（utf-8 / utf-16），找 meta-data
+  key 和组件类名——组件名混淆后通常保留，是 dex 包名全灭时的兜底。
 
-没做完整的二进制 AXML 解析——各家打包工具生成的 manifest 奇形怪状，
-解析器容易崩，扫字符串反而稳。代价是可能误报，所以每条结果都带
-evidence 和 confidence：包名命中是 `high`，只有 `.so` 或 meta-key
-是 `medium`。同厂商共用 meta-key 的情况（比如友盟统计和推送都用
-`UMENG_APPKEY`）做了过滤，不会因为装了统计就把推送也报出来。
+解压全程流式带上限（单 dex 64MiB、总计 256MiB），zip bomb 跳过并
+警告，不会把 CI 撑爆。每条结果带 evidence 和 confidence，置信度
+标签写清证据来源（包名命中 / Manifest 组件类名 / .so+meta-key
+双证据 / 仅 .so / 仅 meta-key / 共用 key 候选），不拿双证据凑的
+high 冒充包名实锤。同厂商共用 meta-key（友盟统计/推送共用
+`UMENG_APPKEY`、极光三兄弟共用 `JPUSH_APPKEY`、百度/高德地图定位
+共用 key）做了消歧：独有 key（如 `JPUSH_CHANNEL`）或包名实锤后，
+只靠共用 key 的兄弟滤掉；兄弟只有 .so 实锤时降为低置信候选，
+不进申报正式清单。dex 类名大面积混淆时会明确警告——21/56 个 SDK
+只有包名指纹，混淆后整片漏报，「未检测到」不等于没集成。
 
-No decompilation: the scanner reads dex class-name strings, native
-library filenames, and manifest meta-data keys straight out of the zip,
-then matches them against the dataset. Every hit carries its evidence
-so you can judge for yourself.
+No decompilation: the scanner parses dex type tables (not raw strings),
+validates native library ELF headers, and reads manifest component
+class names plus meta-data keys, all with decompression caps. Every
+hit carries its evidence so you can judge for yourself.
 
 ## 数据集 / Dataset
 

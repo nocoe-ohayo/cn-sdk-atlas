@@ -1,0 +1,350 @@
+// cn-sdk-atlas 浏览器版扫描器：和 Python 版同一套规则，零上传。
+// APK 只在本地内存里解析（zip 中央目录 + dex type_ids + manifest
+// 字符串池 + .so ELF 头），不发任何网络请求（数据集 sdks.json 除外）。
+// Node 里也能 require，测试靠这个保证两边行为一致。
+"use strict";
+
+const MAX_DEX = 64 * 1024 * 1024;
+const MAX_MANIFEST = 16 * 1024 * 1024;
+const MAX_TOTAL = 256 * 1024 * 1024;
+const GENERIC_SO = new Set([
+  "libsqlite.so", "libc++_shared.so", "libssl.so", "libcrypto.so",
+  "libz.so", "libpng.so", "libjpeg.so", "libcurl.so", "libmmkv.so",
+  "libnativeloader.so", "liblbs.so",
+]);
+const GENERIC_META = new Set(["PUSH_APPID", "PUSH_APPKEY", "PUSH_APPSECRET"]);
+const ABI_MACHINE = {
+  "arm64-v8a": 183, "armeabi-v7a": 40, "armeabi": 40,
+  "x86": 3, "x86_64": 62, "mips": 8, "mips64": 8,
+};
+
+function globMatch(pattern, name) {
+  const re = new RegExp("^" + pattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+  return re.test(name);
+}
+
+function parseZip(buf) {
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  // 从尾部找 EOCD（签名 0x06054b50），注释最长 64KiB
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 22 - 65536); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("不是 zip/APK 文件（找不到中央目录）");
+  const count = dv.getUint16(eocd + 10, true);
+  let pos = dv.getUint32(eocd + 16, true);
+  const entries = [];
+  const dec = new TextDecoder();
+  for (let n = 0; n < count && pos + 46 <= u8.length; n++) {
+    if (dv.getUint32(pos, true) !== 0x02014b50) break;
+    const method = dv.getUint16(pos + 10, true);
+    const compSize = dv.getUint32(pos + 20, true);
+    const size = dv.getUint32(pos + 24, true);
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    const localOff = dv.getUint32(pos + 42, true);
+    const name = dec.decode(u8.subarray(pos + 46, pos + 46 + nameLen));
+    entries.push({ name, method, compSize, size, localOff });
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return entries;
+}
+
+async function entryData(buf, entry) {
+  const u8 = new Uint8Array(buf);
+  const dv = new DataView(buf);
+  const p = entry.localOff;
+  if (dv.getUint32(p, true) !== 0x04034b50) throw new Error("本地头损坏: " + entry.name);
+  const nameLen = dv.getUint16(p + 26, true);
+  const extraLen = dv.getUint16(p + 28, true);
+  const start = p + 30 + nameLen + extraLen;
+  const comp = u8.subarray(start, start + entry.compSize);
+  if (entry.method === 0) return comp.slice();
+  if (entry.method !== 8) throw new Error("不支持的压缩方法: " + entry.name);
+  if (typeof DecompressionStream !== "undefined") {
+    const stream = new Blob([comp]).stream()
+      .pipeThrough(new DecompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  // Node 测试环境
+  const zlib = require("zlib");
+  return new Uint8Array(zlib.inflateRawSync(comp));
+}
+
+function dexDescriptors(u8) {
+  if (u8.length < 112) return null;
+  if (!(u8[0] === 0x64 && u8[1] === 0x65 && u8[2] === 0x78 && u8[3] === 0x0a)) return null;
+  if (u8[7] !== 0) return null;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const endian = dv.getUint32(40, true);
+  const le = endian === 0x12345678;
+  if (!le && endian !== 0x78563412) return null;
+  if (dv.getUint32(36, le) < 112) return null;
+  const strSize = dv.getUint32(56, le), strOff = dv.getUint32(60, le);
+  const typeSize = dv.getUint32(64, le), typeOff = dv.getUint32(68, le);
+  if (typeSize > 1000000 || strSize > 4000000) return null;
+  if (strOff + strSize * 4 > u8.length || typeOff + typeSize * 4 > u8.length) return null;
+  const dec = new TextDecoder();
+  const dexString = (idx) => {
+    if (idx >= strSize) return null;
+    let pos = dv.getUint32(strOff + idx * 4, le);
+    if (pos >= u8.length) return null;
+    for (let i = 0; i < 5; i++) {  // 跳 uleb128 长度前缀
+      if (pos >= u8.length) return null;
+      const b = u8[pos++];
+      if (!(b & 0x80)) break;
+      if (i === 4) return null;
+    }
+    let end = pos;
+    while (end < u8.length && end < pos + 8192 && u8[end] !== 0) end++;
+    if (end >= u8.length || u8[end] !== 0) return null;
+    return dec.decode(u8.subarray(pos, end));
+  };
+  const out = [];
+  for (let i = 0; i < typeSize; i++) {
+    const s = dexString(dv.getUint32(typeOff + i * 4, le));
+    if (s && /^L[^\s;]+;$/.test(s)) out.push(s.slice(1, -1));
+  }
+  return out;
+}
+
+function axmlStrings(u8) {
+  if (u8.length < 8 || u8[0] !== 0x03 || u8[1] !== 0x00) return null;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  let pos = 8;
+  while (pos + 8 <= u8.length) {
+    const type = dv.getUint16(pos, true);
+    const headerSize = dv.getUint16(pos + 2, true);
+    const size = dv.getUint32(pos + 4, true);
+    if (size < 8 || pos + size > u8.length) return null;
+    if (type === 0x0001) {
+      if (headerSize < 28) return null;
+      const count = dv.getUint32(pos + 8, true);
+      const flags = dv.getUint32(pos + 16, true);
+      const stringsStart = dv.getUint32(pos + 20, true);
+      if (count > 300000) return null;
+      const utf8 = !!(flags & 0x100);
+      const out = new Set();
+      const dec = new TextDecoder();
+      for (let i = 0; i < count; i++) {
+        const rel = dv.getUint32(pos + headerSize + i * 4, true);
+        let p = pos + stringsStart + rel;
+        if (p >= pos + size) continue;
+        try {
+          if (utf8) {
+            let b = u8[p]; p += 1 + (b & 0x80 ? 1 : 0);
+            b = u8[p];
+            let blen;
+            if (b & 0x80) { blen = ((b & 0x7f) << 8) | u8[p + 1]; p += 2; }
+            else { blen = b; p += 1; }
+            if (blen > 8192 || p + blen > pos + size) continue;
+            out.add(dec.decode(u8.subarray(p, p + blen)));
+          } else {
+            let ln = dv.getUint16(p, true); p += 2;
+            if (ln & 0x8000) {
+              ln = ((ln & 0x7fff) << 16) | dv.getUint16(p, true); p += 2;
+            }
+            if (ln > 8192 || p + ln * 2 > pos + size) continue;
+            out.add(new TextDecoder("utf-16le").decode(u8.subarray(p, p + ln * 2)));
+          }
+        } catch (e) { /* 单条坏字符串跳过 */ }
+      }
+      return out;
+    }
+    pos += size;
+  }
+  return null;
+}
+
+function manifestStrings(u8) {
+  const axml = axmlStrings(u8);
+  if (axml) return axml;
+  const text = new TextDecoder().decode(u8);
+  if (text.includes("<") && text.includes("manifest")) {
+    const out = new Set();
+    for (const m of text.matchAll(/="([^"]{1,512})"/g)) out.add(m[1]);
+    return out;
+  }
+  const out = new Set();
+  const latin = new TextDecoder("latin1").decode(u8);
+  for (const m of latin.matchAll(/[\x20-\x7e]{4,}/g)) out.add(m[0]);
+  return out;
+}
+
+function isElf(u8, abi) {
+  if (u8.length < 20) return false;
+  if (!(u8[0] === 0x7f && u8[1] === 0x45 && u8[2] === 0x4c && u8[3] === 0x46)) return false;
+  if (![1, 2].includes(u8[4]) || ![1, 2].includes(u8[5])) return false;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const machine = dv.getUint16(18, u8[5] === 1);
+  return machine === (ABI_MACHINE[abi] ?? machine);
+}
+
+function confidenceOf(evidence) {
+  const kinds = new Set(evidence.map((e) => e.split(":")[0]));
+  if (kinds.has("meta-shared") && [...kinds].every((k) => k === "meta" || k === "meta-shared"))
+    return "low";
+  if (kinds.has("package") || kinds.has("manifest-class")) return "high";
+  if ([...kinds].filter((k) => k !== "meta-shared").length >= 2) return "high";
+  return "medium";
+}
+
+function confidenceLabel(evidence) {
+  const kinds = new Set(evidence.map((e) => e.split(":")[0]));
+  const conf = confidenceOf(evidence);
+  if (conf === "low") return "low（共用 meta-key 候选）";
+  if (conf === "high") {
+    if (kinds.has("package")) return "high（包名命中）";
+    if (kinds.has("manifest-class")) return "high（Manifest 组件类名命中）";
+    return "high（.so+meta-key 双证据）";
+  }
+  if (kinds.size === 1 && kinds.has("so")) return "medium（仅 .so 命中，请人工确认）";
+  if (kinds.size === 1 && kinds.has("meta")) return "medium（仅 meta-key 命中，请人工确认）";
+  return "medium（仅 .so/meta-key 命中，请人工确认）";
+}
+
+async function scanApk(buf, sdks) {
+  const warnings = [];
+  let descriptors = [];
+  let manifest = new Set();
+  const soFiles = new Set();
+  let budget = 0;
+  const seen = new Set();
+  for (const entry of parseZip(buf)) {
+    if (seen.has(entry.name)) continue;
+    seen.add(entry.name);
+    const parts = entry.name.split("/");
+    const base = parts[parts.length - 1];
+    const isSo = parts.length === 3 && parts[0] === "lib"
+      && parts[1] in ABI_MACHINE && base.toLowerCase().endsWith(".so");
+    const isDex = parts.length === 1 && /^classes\d*\.dex$/.test(base);
+    const isManifest = entry.name === "AndroidManifest.xml";
+    if (!isSo && !isDex && !isManifest) continue;
+    const cap = isDex ? MAX_DEX : isManifest ? MAX_MANIFEST : Infinity;
+    if (entry.size > cap || budget + entry.size > MAX_TOTAL) {
+      warnings.push(entry.name + " 解压后过大，已跳过（zip bomb 或异常条目）");
+      continue;
+    }
+    let data;
+    try {
+      data = await entryData(buf, entry);
+    } catch (e) {
+      warnings.push(entry.name + " 读取失败已跳过：" + e.message);
+      continue;
+    }
+    if (data.length > cap) {  // 中央目录的 size 可以撒谎，解出来再验
+      warnings.push(entry.name + " 解压后过大，已跳过");
+      continue;
+    }
+    budget += isSo ? 0 : data.length;
+    if (isSo) {
+      if (isElf(data.subarray(0, 64), parts[1])) soFiles.add(base);
+      else warnings.push(entry.name + " 不是合法 ELF（空文件或伪造），不计为证据。");
+    } else if (isDex) {
+      const descs = dexDescriptors(data);
+      if (descs === null) warnings.push(entry.name + " 不是合法 dex（假文件/截断/加固壳），已忽略，其中 SDK 可能漏报。");
+      else descriptors = descriptors.concat(descs);
+    } else {
+      manifest = new Set([...manifest, ...manifestStrings(data)]);
+    }
+  }
+
+  const dotted = [...manifest].filter((s) =>
+    /^[a-zA-Z_$][\w$]*(\.[a-zA-Z_$][\w$]*)+$/.test(s));
+  const packageHit = (prefix) => {
+    const slash = prefix.replace(/\./g, "/");
+    return descriptors.some((d) =>
+      d === slash || d.startsWith(slash + "/") || d.startsWith(slash + "$"));
+  };
+  const manifestHit = (prefix) => dotted.some((s) => {
+    if (!s.startsWith(prefix + ".")) return false;
+    return s.slice(prefix.length + 1).split(".")
+      .some((seg) => /^[A-Z]/.test(seg));
+  });
+
+  let matches = [];
+  for (const sdk of sdks) {
+    const evidence = [];
+    for (const prefix of sdk.package_prefixes || []) {
+      if (packageHit(prefix)) evidence.push("package:" + prefix);
+      else if (manifestHit(prefix)) evidence.push("manifest-class:" + prefix);
+    }
+    for (const so of sdk.so_files || []) {
+      for (const hit of [...soFiles].sort()) {
+        if (globMatch(so, hit) && !GENERIC_SO.has(hit) && !GENERIC_SO.has(so))
+          evidence.push("so:" + hit);
+      }
+    }
+    for (const key of sdk.meta_data_keys || []) {
+      if (manifest.has(key)) evidence.push("meta:" + key);
+    }
+    if (evidence.length) matches.push({ sdk, evidence });
+  }
+
+  // 共用 meta-key 消歧，规则和 Python 版一致
+  const keyOwners = {};
+  for (const s of sdks)
+    for (const k of s.meta_data_keys || []) keyOwners[k] = (keyOwners[k] || 0) + 1;
+  const hitKeys = (m) => new Set(m.evidence
+    .filter((e) => e.startsWith("meta:")).map((e) => e.slice(5)));
+  const metaOnly = (m) => m.evidence.every((e) => e.startsWith("meta:"));
+  const hasUnique = (m) => [...hitKeys(m)]
+    .some((k) => keyOwners[k] === 1 && !GENERIC_META.has(k));
+  const strongKeys = new Set(), soKeys = new Set();
+  for (const m of matches) {
+    const kinds = new Set(m.evidence.map((e) => e.split(":")[0]));
+    if (kinds.has("package") || kinds.has("manifest-class") || hasUnique(m))
+      (m.sdk.meta_data_keys || []).forEach((k) => strongKeys.add(k));
+    else if (kinds.has("so"))
+      (m.sdk.meta_data_keys || []).forEach((k) => soKeys.add(k));
+  }
+  matches = matches.filter((m) => {
+    if (!metaOnly(m) || hasUnique(m)) return true;
+    const keys = hitKeys(m);
+    if (keys.size && [...keys].every((k) => strongKeys.has(k))) return false;
+    if (keys.size && [...keys].every((k) => strongKeys.has(k) || soKeys.has(k)))
+      m.evidence.push("meta-shared:" + [...keys].sort().join(",")
+        + " (sibling confirmed by .so only, verify manually)");
+    else if (keys.size && keys.size < 2
+        && [...keys].every((k) => GENERIC_META.has(k)))
+      m.evidence.push("meta-shared:" + [...keys].sort().join(",")
+        + " (generic key name, verify manually)");
+    return true;
+  });
+  const ambiguous = matches.filter((m) => metaOnly(m) && !hasUnique(m)
+    && !m.evidence.some((e) => e.startsWith("meta-shared:")));
+  for (const m of ambiguous) {
+    const others = ambiguous.filter((o) => o !== m
+      && [...hitKeys(m)].some((k) => hitKeys(o).has(k)))
+      .map((o) => o.sdk.id).sort();
+    if (others.length)
+      m.evidence.push("meta-shared:" + [...hitKeys(m)].sort().join(",")
+        + " (ambiguous, also matches " + others.join(", ") + ")");
+  }
+
+  if (descriptors.length >= 20) {
+    const short = descriptors.filter((d) =>
+      /^[a-z]{1,2}(\$.*)?$/.test(d.split("/").pop())).length;
+    if (short / descriptors.length > 0.5)
+      warnings.push("dex 类名大面积混淆（短类名占比过半）：只有包名指纹的 SDK（数据集里 21/56 个）可能整片漏报，申报前请结合项目依赖核对。");
+  }
+  if (descriptors.length
+      && !matches.some((m) => m.evidence.some((e) => e.startsWith("package:"))))
+    warnings.push("未见任何包名命中：若 APK 已混淆/加固，只有包名指纹的 SDK（21/56 个）无法检测，结果可能不完整。");
+
+  matches.sort((a, b) => a.sdk.category.localeCompare(b.sdk.category)
+    || a.sdk.id.localeCompare(b.sdk.id));
+  for (const m of matches) {
+    m.confidence = confidenceOf(m.evidence);
+    m.confidence_label = confidenceLabel(m.evidence);
+  }
+  return { matches, warnings };
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { scanApk, dexDescriptors, axmlStrings, parseZip };
+}

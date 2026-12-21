@@ -1,6 +1,11 @@
 """cn-sdk-atlas: an open fingerprint dataset of Chinese Android SDKs."""
 
-from .detector import Match, load_dataset, scan_apk, to_declaration, to_json, to_markdown
+from .detector import (
+    Match, ScanResult, load_dataset, scan_apk, scan_apk_detailed,
+    to_declaration, to_json, to_markdown,
+)
 
-__version__ = "0.1.0"
-__all__ = ["Match", "load_dataset", "scan_apk", "to_json", "to_markdown", "to_declaration", "__version__"]
+__version__ = "0.2.0"
+__all__ = ["Match", "ScanResult", "load_dataset", "scan_apk",
+           "scan_apk_detailed", "to_markdown", "to_json",
+           "to_declaration", "__version__"]
