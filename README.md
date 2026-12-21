@@ -1,49 +1,33 @@
 # cn-sdk-atlas
 
-[中文版](README.zh-CN.md)
+app 上架又被拒了。
 
-which chinese sdks are inside an apk (or an aab)? this tries to answer that,
-and turns the result into the declaration table app stores make
-you fill in.
+理由很熟：第三方 SDK 清单没填对。哪个 SDK、哪家公司、收集什么数据、隐私政策链接，一列一列填。填错一个，打回来。重填。又打回来。
 
-demo, runs in your browser so the file never leaves your machine:
+最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
+
+所以写了这个。把 apk / aab 丢给它，它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。
+
+不想装东西的话浏览器版在这，文件不上传，本地扫：
+
 https://nocoe-ohayo.github.io/cn-sdk-atlas/
 
-![cn-sdk-atlas browser demo (Chinese UI) scanning a sample APK](assets/screenshot.png)
+![浏览器版扫一个示例 apk](assets/screenshot.png)
 
-## why i made this
+拖进去就行。结果能导出申报表，Markdown 下载，或者复制 TSV 粘到 Excel / 在线表格里。低置信度的候选单独放一区，不跟正式清单混。跟 CLI 用同一套规则、同一份数据，测试盯着两边别跑偏。
 
-the sdk declaration form is painful. app gets rejected, you go dig
-through every sdk's integration docs figuring out which package
-prefix belongs to who, fill in the table, get rejected again
-because a privacy link was wrong. did that by hand a few times,
-got tired of it.
+## 怎么跑
 
-exodus privacy has a tracker database but it's mostly western
-sdks — umeng, getui, pangle and friends are barely in there. so i
-started collecting the fingerprints myself: package prefixes, .so
-names, manifest meta-data keys. 63 sdks so far, all in
-`data/sdks.json`. the scanner is plain python with no dependencies,
-feed it an apk and it prints a markdown table you can paste into
-your declaration and fix up.
-
-rough edges, honestly: the fingerprints come from public docs, so
-some are probably outdated or just wrong. a match means "probably
-in there", not proof. check the output by hand before you file,
-stores have rejected people for less.
-
-## quick start
+没依赖。纯 python，3.10+ 就行。
 
 ```bash
 git clone https://github.com/nocoe-ohayo/cn-sdk-atlas
 cd cn-sdk-atlas
 python3 -m cn_sdk_atlas scan your-app.apk
-python3 -m cn_sdk_atlas scan your-app.aab   # bundles work too, no bundletool detour
+python3 -m cn_sdk_atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 ```
 
-The output looks like this (actual output, run against a test APK
-stuffed with a few SDKs — SDK names and vendors come from the dataset,
-so they're in Chinese):
+扫出来长这样。真输出，拿一个塞了几个 SDK 的测试包跑的：
 
 ```markdown
 ## SDK scan: your-app.apk
@@ -61,183 +45,95 @@ Detected 5 SDK(s). / 共检测到 5 个 SDK。
 > Fingerprint match only — verify before filing store privacy declarations. 指纹匹配仅供参考，申报前请人工核对。
 ```
 
-Other ways to use it:
+交表的时候用这个格式，五列就是商店要的那五列（SDK 名称 / 服务商 / 使用目的 / 收集的个人信息类型 / 隐私政策链接），多一列 confidence 给你自己看：
 
 ```bash
-python3 -m cn_sdk_atlas scan app.aab --format declaration  # same thing, straight from the bundle
-python3 -m cn_sdk_atlas scan app.apk --format declaration  # MIIT/app-store declaration list (five columns + confidence)
-python3 -m cn_sdk_atlas scan app.apk --format json   # for programs to consume
-python3 -m cn_sdk_atlas scan app.apk -o report.md    # write to a file (refuses to overwrite the APK/dataset itself)
-python3 -m cn_sdk_atlas scan app.apk --fail-on medium  # CI gate: exit code 1 if medium+ is detected
-python3 -m cn_sdk_atlas scan app.apk --no-unknown     # hide unknown-prefix candidates
-python3 -m cn_sdk_atlas list                          # what's in the dataset
+python3 -m cn_sdk_atlas scan app.apk --format declaration
+python3 -m cn_sdk_atlas scan app.aab --format declaration   # aab 一样
+python3 -m cn_sdk_atlas scan app.apk --format json          # 给程序吃的
+python3 -m cn_sdk_atlas scan app.apk -o report.md           # 写文件，不会覆盖 apk 和数据集本身
+python3 -m cn_sdk_atlas scan app.apk --fail-on medium       # CI 用，medium 以上直接 exit 1
+python3 -m cn_sdk_atlas scan app.apk --no-unknown           # 不看未知包名前缀候选
+python3 -m cn_sdk_atlas list                               # 数据集里都有啥
 ```
 
-Don't want to install Python? There's a browser version:
-**[nocoe-ohayo.github.io/cn-sdk-atlas](https://nocoe-ohayo.github.io/cn-sdk-atlas/)**
-(source in [`docs/index.html`](docs/index.html)) — drag an APK or AAB in and
-scan it locally, zero upload. The scan result can be exported as the
-five-column declaration form right there: download it as Markdown, or
-copy TSV and paste it into Excel / an online sheet, with
-low-confidence candidates kept in their own section — same output as
-the CLI's `--format declaration`. Same rules and same dataset as the
-CLI; tests keep the two in sync.
+exit code：0 正常，1 是 `--fail-on` 触发了，2 是参数/文件/数据集出错。
 
-Exit codes: `0` normal / `--fail-on` not triggered, `1` `--fail-on`
-triggered, `2` argument, file or dataset error.
-
-`--format declaration` outputs exactly the five columns of the
-declaration form — SDK name / provider / purpose of use / types of
-personal information collected / privacy policy link — plus one extra
-column for detection confidence. Paste it into your declaration
-materials, tweak it, and submit. Confidence has three levels: `high`
-means a package-name hit, `medium` means only `.so`/meta-key evidence
-(the row is marked "please confirm manually" — don't copy it over the
-way you would a high row), and low-confidence candidates (ones that
-can't be told apart because of a shared meta-key) get their own
-section instead of being mixed into the official list.
-
-Being honest about the privacy policy links: of the 63 entries,
-33 point to a developer-platform policy page that explicitly covers
-that SDK (the kind of page Umeng, Getui, Jiguang and AMap have, listing
-the fields each SDK collects; several entries from the same vendor
-share one page), 27 point only to a vendor's general privacy portal or
-a company-level policy (for example the `privacy.qq.com` root path,
-shared by 12 Tencent-family SDKs), and the remaining 3 haven't been
-verified yet and are left blank. Every entry carries a
-`privacy_url_scope` field (`sdk` / `portal` / `none`) saying which
-kind it is; in the declaration table, portal links are marked "vendor
-privacy portal, not an SDK-specific page, please verify" and
-unverified ones are marked "to be added". No passing off a portal root
-path as an SDK-specific page to fool you — pasting in the wrong link
-gets you rejected by the store more easily than giving none at all.
-
-You can also use it as a library:
+也能当库用：
 
 ```python
 from cn_sdk_atlas import load_dataset, scan_apk, to_markdown
 
-matches = scan_apk("app.apk", load_dataset())  # .aab works too (scan_aab is an alias)
+matches = scan_apk("app.apk", load_dataset())  # .aab 也行，scan_aab 是别名
 print(to_markdown(matches, "app.apk"))
 ```
 
-## how it works
+## 先把丑话说前面
 
-An APK is just a zip; no decompilation needed:
+指纹是我从各家公开接入文档里一条条抠的。文档会过期，包名会改版。所以扫到 = 大概率在里面，不是证据。没扫到也不等于没接。
 
-- `classes*.dex`: parses the header's `string_ids`/`type_ids` and only
-  matches package-name prefixes against class descriptors in the type
-  table. A class name written in a string constant doesn't count as
-  evidence — the old approach scanned raw strings across the whole
-  dex, and the length prefixes in real dex files would glue onto
-  signature class names and cause misses.
-- `lib/<abi>/`: looks at `.so` file names and validates the ELF header
-  (a 0-byte empty file, or a fake .so stuffed into assets, doesn't
-  count).
-- `AndroidManifest.xml`: reads the `android:name` attributes of
-  meta-data and component elements (activity/service/receiver/provider)
-  — a dotted string just lying in the string pool doesn't count.
-  Component names usually survive obfuscation, so they're the fallback
-  when dex package names are wiped out entirely.
+交表之前自己核一遍，bro。真的。商店因为链接填错打回来的人多了去了，不差你一个。
 
-AABs get scanned directly, no converting to a universal APK first.
-The format is detected from the contents (`BundleConfig.pb` in the
-zip), not the file extension, and every module is scanned —
-`base/` plus dynamic feature modules, since an SDK hiding in a
-feature module still has to go on the declaration form. The bundle
-manifest isn't binary XML, it's aapt2's protobuf `XmlNode`, so
-there's a small hand-written wire parser for it (still zero
-dependencies). Same evidence rules as APK: `assets/`, `root/` and
-`BUNDLE-METADATA/` don't count, Android doesn't load code from
-there. Honest caveat: the AAB tests use bundles I constructed to
-the documented layout and the aapt2 proto schema, not a real
-Play-uploaded bundle — if your real `.aab` scans weird, open an
-issue and tell me what it looks like inside.
+隐私政策链接这块我也不装。63 条里，33 条是真能对上那个 SDK 的开发者平台政策页（友盟、个推、极光、高德那种，写了每个 SDK 收集啥字段的；同厂商几条共用一页很正常），27 条只是厂商的隐私门户或者公司级政策（比如 `privacy.qq.com` 根路径，腾讯系 12 个 SDK 共用），剩下 3 条还没核实，干脆留空。每条都带 `privacy_url_scope`（`sdk` / `portal` / `none`）标明是哪种，申报表里门户链接会写「厂商隐私门户，非 SDK 专属页，请核实」，没核实的写「待补充」。拿门户根路径冒充 SDK 专属页骗你没意思，链接填错被拒得更快。
 
-Decompression is streamed with caps the whole way (64MiB per dex,
-256MiB total); zip bombs are skipped with a warning instead of blowing
-up your CI. Every result carries evidence and confidence, and the
-confidence label spells out where the evidence came from (package-name
-hit / Manifest component class name / .so+meta-key double evidence /
-.so only / meta-key only / shared-key candidate) — a high cobbled
-together from double evidence is not passed off as a package-name
-slam dunk. Shared meta-keys within the same vendor (Umeng Analytics
-and Umeng Push share `UMENG_APPKEY`, the three Jiguang siblings share
-`JPUSH_APPKEY`, Baidu/AMap maps and location share keys) are
-disambiguated: once a unique key (such as `JPUSH_CHANNEL`) or a
-package-name hit confirms one sibling, siblings supported only by the
-shared key are demoted to low-confidence candidates (not deleted —
-they may really be co-installed with their dex obfuscated) and kept
-out of the official declaration list. When dex class names are heavily obfuscated, you get
-an explicit warning — 26 of the 63 SDKs have package-name fingerprints
-only, so obfuscation makes whole swaths of them undetectable, and "not
-detected" does not mean "not integrated".
+aab 也是。支持是真支持，`base/` 和 dynamic feature module 都扫，藏在 feature module 里的 SDK 一样要申报，这个没躲。但说实话，aab 的测试包是我照着文档布局和 aapt2 proto schema 自己构造的，没拿真实上架 Play 的 bundle 验过。你的真 `.aab` 扫出怪结果，开 issue 告诉我里面长啥样。
 
-Package prefixes that show up in force in the dex (3+ classes) but
-aren't in the dataset — and aren't platform/common-library or
-obfuscated names — are reported as unknown-prefix candidates, with a
-one-click link that opens a prefilled GitHub issue. Candidates can
-also be your own code or an open-source library, so confirm what
-they are before filing or reporting them.
+还有混淆。63 个里有 26 个只有包名前缀指纹，dex 类名被混淆搅烂了，这批基本就瞎了。工具会明说警告，不会装没事。
 
-## the dataset
+## 它到底怎么认的
 
-[`data/sdks.json`](data/sdks.json) — currently 63 entries, covering
-analytics, push, ads, maps/location, payments, IM, RTC, crash
-reporting, app hardening and more. Each entry looks like this (the
-`name_zh`, `vendor` and `purpose` values are in Chinese in the actual
-dataset; translated here for readability):
+apk 本质是个 zip，不用反编译。
+
+dex 只看 header 里的 `string_ids` / `type_ids`，拿包名前缀去对 type table 里的 class descriptor。字符串常量里写了个类名不算证据。以前扫过全 dex 的原始字符串，真实 dex 的长度前缀会粘到类名上，漏报，学乖了。
+
+`lib/<abi>/` 看 `.so` 文件名，还验 ELF header。0 字节空文件、塞在 assets 里的假 .so，不算。
+
+manifest 读 meta-data 和组件（activity/service/receiver/provider）的 `android:name`。字符串池里躺着一个带点的字符串不算。组件名一般混淆后还活着，dex 包名全没了就靠它兜底。
+
+aab 不一样。靠内容认格式（zip 里有没有 `BundleConfig.pb`），不看扩展名。它的 manifest 不是 binary XML，是 aapt2 的 protobuf `XmlNode`，所以手写了个小的 wire parser，还是零依赖。证据规则跟 apk 一样：`assets/`、`root/`、`BUNDLE-METADATA/` 不算，Android 不从那儿加载代码。
+
+解压全程流式带上限（单个 dex 64MiB，总共 256MiB），zip bomb 跳过加警告，不把你 CI 炸了。
+
+confidence 分三档。high 是包名命中。medium 是只有 .so / meta-key 证据，申报表里标「请人工确认」，别跟 high 一样直接抄。low 是共用 meta-key 分不清的候选，单独一区，不进正式清单。标签里还会写清证据来源，.so+meta 双证据凑出来的 high 不会冒充包名实锤。
+
+共用 key 这事很坑。友盟统计和友盟推送共用 `UMENG_APPKEY`，极光三兄弟共用 `JPUSH_APPKEY`，百度/高德的地图和定位也共用。处理办法：一旦某个兄弟被独有 key（比如 `JPUSH_CHANNEL`）或者包名确认了，只靠共用 key 撑着的兄弟降到 low 候选。不删，因为它可能真跟兄弟一起装了、只是 dex 被混淆了。
+
+数据集里没有、但在 dex 里成群出现（3 个类以上）的包名前缀，会报成未知候选，带一个预填好的 GitHub issue 链接。注意那也可能是你自己的代码或者开源库，先确认是啥再报。
+
+Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推、穿山甲这些里面很少。所以指纹只能自己攒，就是这么回事。
+
+## 数据在哪
+
+[`data/sdks.json`](data/sdks.json)，现在 63 条。统计、推送、广告、地图定位、支付、IM、RTC、崩溃、加固，都有。一条长这样：
 
 ```json
 {
   "id": "jpush",
-  "name_zh": "Jiguang Push",
+  "name_zh": "极光推送",
   "name_en": "JPush",
-  "vendor": "Shenzhen Hexun Huagu Information Technology Co., Ltd. (Jiguang)",
+  "vendor": "深圳市和讯华谷信息技术有限公司（极光）",
   "category": "push",
   "package_prefixes": ["cn.jpush.android"],
   "so_files": ["libjpush.so"],
   "meta_data_keys": ["JPUSH_APPKEY", "JPUSH_CHANNEL"],
   "data_types": ["device_id", "push_token", "network"],
-  "purpose": "Push messaging (JPush): sends notification messages to users",
+  "purpose": "消息推送（极光推送）：向用户发送通知消息",
   "privacy_url": "https://www.jiguang.cn/license/privacy",
   "privacy_url_scope": "sdk"
 }
 ```
 
-`privacy_url_scope` has three levels: `sdk` is a developer-platform
-policy page that explicitly covers that SDK (33 entries), `portal` is a
-vendor's general privacy portal / company-level policy, not an
-SDK-specific page (27 entries), and `none` means not verified yet, link
-left blank (3 entries). `vendor` is the confirmed full company name
-(brand name in parentheses); where it hasn't been confirmed, the brand
-name is kept, so check the provider entity before filing. `purpose` /
-`data_types` were written entry by entry from each SDK's publicly
-documented functionality — they're a starting point for your
-declaration, not a conclusion. For example, chat content and audio/video
-in IM/RTC SDKs are user content transmitted through the SDK, so they
-aren't written up as "collected"; which optional features you've
-actually enabled (location/app list for ads, which HMS Kits you've
-integrated, and so on) is something to adjust for your own integration.
+`vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-The fingerprints were compiled from each SDK's public integration
-docs, and prefixes may change as versions update. A match only means
-"probably installed" — verify by hand before filing, and don't come
-looking for me if the store rejects you 😅
+测试 93 个，`python3 -m unittest discover -s tests` 自己跑。
 
-## contributing
+## 缺了哪个，或者指纹错了
 
-missing an sdk, or a fingerprint is wrong? edit `data/sdks.json`
-and open a pr. [CONTRIBUTING.md](CONTRIBUTING.md) has the boring
-bits — mainly that there are 3 copies of the dataset to keep in
-sync, and i want a source link before i merge a fingerprint.
+改 `data/sdks.json` 开 PR 就行。细节在 [CONTRIBUTING.md](CONTRIBUTING.md)，主要是数据集有 3 份要同步，还有指纹得给我个来源链接，不然我不敢合。
 
-## notes
+这就是个静态指纹匹配，不是合规审计，不保证过审。MIT，随便用。
 
-static fingerprint matching only, not a compliance audit and not
-a guarantee. MIT, do whatever with it.
-
-other stuff i made:
+我别的几个：
 [metaxray](https://github.com/nocoe-ohayo/metaxray) ·
 [apkhawk](https://github.com/nocoe-ohayo/apkhawk) ·
 [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) ·
