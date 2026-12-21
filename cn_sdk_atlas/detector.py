@@ -241,6 +241,7 @@ def to_json(matches: list[Match]) -> str:
             "data_types": m.sdk.get("data_types", []),
             "purpose": m.sdk.get("purpose", ""),
             "privacy_url": m.sdk.get("privacy_url", ""),
+            "privacy_url_scope": m.sdk.get("privacy_url_scope", "none"),
         }
         for m in matches
     ]
@@ -270,15 +271,43 @@ DATA_TYPE_ZH = {
     "files": "文件信息",
     "behavior": "行为信息",
     "phone_number": "手机号码",
+    "account": "账号信息",
 }
+
+# 申报表置信度列的写法：medium 只有 .so/meta-key 证据，必须提醒人工确认，
+# 不然和包名实锤的 high 行长得一模一样，抄进申报表就是多报。
+CONFIDENCE_ZH = {
+    "high": "high（包名命中）",
+    "medium": "medium（仅 .so/meta-key 命中，请人工确认）",
+    "low": "low（共用 meta-key 候选）",
+}
+
+
+def _privacy_cell(sdk: dict) -> str:
+    """申报表隐私政策链接栏。
+
+    scope=sdk 的是明确覆盖该 SDK 的开发者平台政策页，可以直接填；
+    scope=portal 的只是厂商通用隐私门户/公司级政策（privacy.qq.com
+    这种根路径），冒充 SDK 专属页贴进申报有被打回的风险，必须标注；
+    没链接的标待补充。老数据集没 scope 字段时按 portal 保守处理。
+    """
+    url = sdk.get("privacy_url") or ""
+    if not url:
+        return "待补充（请填官方隐私政策链接）"
+    if sdk.get("privacy_url_scope", "portal") == "sdk":
+        return url
+    return f"{url}（厂商隐私门户，非 SDK 专属页，请核对）"
 
 
 def to_declaration(matches: list[Match], apk_name: str = "") -> str:
     """生成工信部/应用商店隐私申报用的第三方 SDK 清单（Markdown 表格）。
 
     申报表通用五栏：SDK 名称 / 提供方 / 使用目的 / 收集个人信息类型 /
-    隐私政策链接。privacy_url 没核实过的留空并标「待补充」，给错链接
-    比不给更容易被商店打回。低置信候选单独一节，别混进正式清单。
+    隐私政策链接，外加一栏检测置信度——medium 行只有 .so/meta-key 证据，
+    不标出来和 high 行无法区分，抄进申报表就是多报。隐私链接按
+    privacy_url_scope 区分：厂商门户链接标注「非 SDK 专属页」，
+    没核实过的标「待补充」，给错链接比不给更容易被商店打回。
+    低置信候选单独一节，别混进正式清单。
     """
     lines: list[str] = []
     title = f"第三方 SDK 申报清单：{apk_name}" if apk_name else "第三方 SDK 申报清单"
@@ -290,15 +319,15 @@ def to_declaration(matches: list[Match], apk_name: str = "") -> str:
         lines.append("未检测到可确认的第三方 SDK。")
         lines.append("")
     else:
-        lines.append("| SDK 名称 | 提供方 | 使用目的 | 收集个人信息类型 | 隐私政策链接 |")
-        lines.append("|---|---|---|---|---|")
+        lines.append("| SDK 名称 | 提供方 | 使用目的 | 收集个人信息类型 | 隐私政策链接 | 检测置信度 |")
+        lines.append("|---|---|---|---|---|---|")
         for m in confirmed:
             s = m.sdk
             types = "、".join(DATA_TYPE_ZH.get(t, t) for t in s.get("data_types", []))
-            url = s.get("privacy_url") or "待补充（请填官方隐私政策链接）"
-            lines.append("| {} | {} | {} | {} | {} |".format(
+            lines.append("| {} | {} | {} | {} | {} | {} |".format(
                 _esc(s["name_zh"]), _esc(s["vendor"]),
-                _esc(s.get("purpose") or "待补充"), _esc(types), _esc(url)))
+                _esc(s.get("purpose") or "待补充"), _esc(types),
+                _esc(_privacy_cell(s)), CONFIDENCE_ZH[m.confidence]))
         lines.append("")
     if candidates:
         lines.append("### 待人工确认（低置信候选，勿直接申报）")
@@ -307,11 +336,19 @@ def to_declaration(matches: list[Match], apk_name: str = "") -> str:
                      "请结合项目依赖人工确认后再决定是否申报：")
         lines.append("")
         for m in candidates:
-            lines.append(f"- {m.sdk['name_zh']}（{m.sdk['vendor']}）")
+            lines.append(f"- {m.sdk['name_zh']}（{m.sdk['vendor']}）"
+                         f"— 置信度 {CONFIDENCE_ZH[m.confidence]}")
         lines.append("")
     if any(m.sdk["category"] == "hardening" for m in matches):
         lines.append("> ⚠️ 检测到加固：dex 可能已加密，只靠包名识别的 SDK 会漏报，"
                      "合规申报请扫加固前的包。")
+    if any(m.confidence == "medium" for m in confirmed):
+        lines.append("> medium 行仅凭 .so/meta-key 命中，未见包名证据，"
+                     "申报前请结合项目依赖确认确实集成了该 SDK。")
+    if any(m.sdk.get("privacy_url") and m.sdk.get("privacy_url_scope", "portal") != "sdk"
+           for m in confirmed):
+        lines.append("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
+                     "申报前请换成该 SDK 官方政策页链接。")
     lines.append("> 本清单由指纹匹配自动生成，申报前请逐项人工核对 SDK 名称、"
                  "使用目的与隐私政策链接，并按实际集成版本调整。")
     lines.append("")

@@ -9,7 +9,7 @@ SDKS = DATA["sdks"]
 
 REQUIRED = {"id", "name_zh", "name_en", "vendor", "category",
             "package_prefixes", "so_files", "meta_data_keys", "data_types",
-            "purpose", "privacy_url"}
+            "purpose", "privacy_url", "privacy_url_scope"}
 
 
 class TestDataset(unittest.TestCase):
@@ -73,6 +73,36 @@ class TestDataset(unittest.TestCase):
             self.assertTrue(s["purpose"].strip(), s["id"])
             if s["privacy_url"]:
                 self.assertTrue(s["privacy_url"].startswith("https://"), s["id"])
+
+    def test_privacy_url_scope(self):
+        # scope 必须和链接对得上：none <=> 没链接；sdk/portal 必须有链接。
+        # 厂商门户根路径（privacy.qq.com 这种）不许标 sdk 冒充专属页——
+        # 之前 README 宣称「31 条核实过的官方页」，实际大半是门户根路径。
+        portal_roots = {"https://privacy.qq.com/", "https://privacy.baidu.com/",
+                        "https://privacy.mi.com/"}
+        for s in SDKS:
+            self.assertIn(s["privacy_url_scope"], {"sdk", "portal", "none"}, s["id"])
+            if s["privacy_url_scope"] == "none":
+                self.assertEqual(s["privacy_url"], "", s["id"])
+            else:
+                self.assertTrue(s["privacy_url"].startswith("https://"), s["id"])
+            if s["privacy_url"] in portal_roots:
+                self.assertEqual(s["privacy_url_scope"], "portal", s["id"])
+
+    def test_purpose_data_types_not_category_template(self):
+        # purpose 曾经 56 条只有 27 个唯一值（类别模板复制），
+        # 现在每条都写清是哪个 SDK；huawei-hms 不能只报推送（HMS Core
+        # 还有账号/定位等 Kit）；IM/RTC 的聊天内容/音视频是经 SDK 传输的
+        # 用户内容，写成「收集」是多报。
+        self.assertEqual(len({s["purpose"] for s in SDKS}), len(SDKS))
+        by_id = {s["id"]: s for s in SDKS}
+        hms = by_id["huawei-hms"]
+        self.assertNotEqual(hms["category"], "push")
+        self.assertTrue({"account", "location"} <= set(hms["data_types"]))
+        for sid in ("rongcloud", "hyphenate", "netease-nim", "tencent-im"):
+            self.assertNotIn("chat_content", by_id[sid]["data_types"], sid)
+        for sid in ("agora", "zego", "tencent-trtc"):
+            self.assertFalse({"audio", "video"} & set(by_id[sid]["data_types"]), sid)
 
     def test_packaged_copy_in_sync(self):
         # pip 安装带的是包内副本，两份不一致 = 装完用的数据和仓库里看的不一样

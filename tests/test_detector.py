@@ -90,6 +90,8 @@ class TestScan(unittest.TestCase):
         payload = json.loads(to_json(matches))
         self.assertEqual(payload[0]["id"], "bugly")
         self.assertEqual(payload[0]["confidence"], "high")  # 包名命中
+        # privacy.qq.com 是厂商门户不是 SDK 专属页，json 里也要如实标
+        self.assertEqual(payload[0]["privacy_url_scope"], "portal")
 
     def test_markdown_empty(self):
         self.assertIn("No known", to_markdown([]))

@@ -38,25 +38,34 @@ python3 -m cn_sdk_atlas scan your-app.apk
 | SDK | Vendor / 厂商 | Category / 类别 | Confidence | Evidence / 证据 | Data types / 数据类型 |
 |---|---|---|---|---|---|
 | 穿山甲 (Pangle / CSJ Ads) | 字节跳动 | ads | high | package:com.bytedance.sdk.openadsdk, so:libpanglearmor.so | device_id, ad_id, location, app_list |
-| 友盟统计 (Umeng Analytics) | 友盟+ (Alibaba) | analytics | high | package:com.umeng.analytics, meta:UMENG_APPKEY | device_id, app_usage, network |
-| Bugly 崩溃 (Tencent Bugly) | 腾讯 | crash | high | package:com.tencent.bugly, so:libBugly.so | device_id, crash_log, device_model |
-| 高德定位 (AMap Location SDK) | 高德 (Alibaba) | map | high | package:com.amap.api.location | location, wifi_info, cell_info |
-| 极光推送 (JPush) | 极光 (Aurora Mobile) | push | high | package:cn.jpush.android, meta:JPUSH_APPKEY | device_id, push_token, network |
+| 友盟统计 (Umeng Analytics) | 友盟同欣（北京）科技有限公司（友盟+） | analytics | high | package:com.umeng.analytics, meta:UMENG_APPKEY | device_id, app_usage, network |
+| Bugly 崩溃 (Tencent Bugly) | 深圳市腾讯计算机系统有限公司（腾讯） | crash | high | package:com.tencent.bugly, so:libBugly.so | device_id, crash_log, device_model |
+| 高德定位 (AMap Location SDK) | 高德软件有限公司（高德） | map | high | package:com.amap.api.location | location, device_id, wifi_info, cell_info |
+| 极光推送 (JPush) | 深圳市和讯华谷信息技术有限公司（极光） | push | high | package:cn.jpush.android, meta:JPUSH_APPKEY | device_id, push_token, network |
 
 其他用法：
 
 ```bash
-python3 -m cn_sdk_atlas scan app.apk --format declaration  # 工信部/商店申报清单（五栏表）
+python3 -m cn_sdk_atlas scan app.apk --format declaration  # 工信部/商店申报清单（五栏+置信度）
 python3 -m cn_sdk_atlas scan app.apk --format json   # 给程序吃的
 python3 -m cn_sdk_atlas scan app.apk -o report.md    # 写到文件
 python3 -m cn_sdk_atlas list                          # 数据集里都有啥
 ```
 
 `--format declaration` 直接吐申报表那五栏：SDK 名称 / 提供方 /
-使用目的 / 收集个人信息类型 / 隐私政策链接，贴进申报材料改改就能交。
-隐私政策链接只填了核实过的官方页（目前 31/56），没核实的标「待补充」，
-不会编一个假链接糊弄你——给错链接比不给更容易被商店打回。
-低置信候选（共用 meta-key 分不清的）单独一节，不混进正式清单。
+使用目的 / 收集个人信息类型 / 隐私政策链接，外加一栏检测置信度，
+贴进申报材料改改就能交。置信度分三档：`high` 是包名命中，`medium`
+只有 `.so`/meta-key 证据（行里会标「请人工确认」，别和 high 行一样
+直接抄），低置信候选（共用 meta-key 分不清的）单独一节，不混进正式清单。
+
+隐私政策链接这块说实话：56 条里只有 9 条是明确覆盖该 SDK 的开发者
+平台政策页（友盟、个推、极光、高德那种逐个列 SDK 采集字段的页面，
+同厂商几条共用一页），22 条只是厂商通用隐私门户或公司级政策
+（比如 `privacy.qq.com` 根路径，11 条腾讯系 SDK 共用），
+剩下 25 条还没核实到、留空。每条数据带 `privacy_url_scope` 字段
+（`sdk` / `portal` / `none`）标清是哪种；申报表里门户链接会标注
+「厂商隐私门户，非 SDK 专属页，请核对」，没核实的标「待补充」，
+不会拿门户根路径冒充专属页糊弄你——贴错链接比不给更容易被商店打回。
 
 也可以当库用：
 
@@ -96,16 +105,26 @@ so you can judge for yourself.
   "id": "jpush",
   "name_zh": "极光推送",
   "name_en": "JPush",
-  "vendor": "极光 (Aurora Mobile)",
+  "vendor": "深圳市和讯华谷信息技术有限公司（极光）",
   "category": "push",
   "package_prefixes": ["cn.jpush.android"],
   "so_files": ["libjpush.so"],
   "meta_data_keys": ["JPUSH_APPKEY", "JPUSH_CHANNEL"],
   "data_types": ["device_id", "push_token", "network"],
-  "purpose": "消息推送：向用户发送通知消息",
-  "privacy_url": "https://www.jiguang.cn/license/privacy"
+  "purpose": "消息推送（极光推送）：向用户发送通知消息",
+  "privacy_url": "https://www.jiguang.cn/license/privacy",
+  "privacy_url_scope": "sdk"
 }
 ```
+
+`privacy_url_scope` 三档：`sdk` 是明确覆盖该 SDK 的开发者平台政策页
+（9 条），`portal` 是厂商通用隐私门户/公司级政策、不是 SDK 专属页
+（22 条），`none` 是还没核实到、链接留空（25 条）。
+`vendor` 是确认过的公司全称（括号里是品牌名），没确认的保留品牌名，
+申报前请核对提供方主体。`purpose` / `data_types` 按各 SDK 公开功能
+逐条写的，是申报的起点不是结论——比如 IM/RTC 的聊天内容、音视频是
+经 SDK 传输的用户内容，就没写成「收集」；实际开了哪些扩展功能
+（广告的位置/应用列表、HMS 接了哪些 Kit 等）要按自己的集成情况改。
 
 指纹是从各 SDK 公开接入文档里整理的，版本更新后前缀可能会变。
 匹配上只代表"大概率装了"，申报前请人工核对——被商店驳回别来找我 😅
