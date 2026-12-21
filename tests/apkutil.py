@@ -22,14 +22,19 @@ def _uleb128(n: int) -> bytes:
             return bytes(out)
 
 
-def build_dex(descriptors, extra_strings=()):
-    """descriptors 是 Lcom/foo/Bar; 形式，进 type_ids；
+def build_dex(descriptors, extra_strings=(), referenced=()):
+    """descriptors 是 Lcom/foo/Bar; 形式，进 type_ids 且进
+    class_defs（这个 dex 真定义了这些类）；referenced 只进
+    type_ids 不进 class_defs（引用了外部类、类本身不在包里，
+    比如 compileOnly / mediation adapter 引用了没装的广告 SDK）；
     extra_strings 只进字符串池不进类型表（模拟字符串常量）。"""
-    strings = list(descriptors) + list(extra_strings)
+    types = list(descriptors) + list(referenced)
+    strings = types + list(extra_strings)
     header_size = 112
     string_ids_off = header_size
     type_ids_off = string_ids_off + 4 * len(strings)
-    data_off = type_ids_off + 4 * len(descriptors)
+    class_defs_off = type_ids_off + 4 * len(types)
+    data_off = class_defs_off + 32 * len(descriptors)
     string_data = bytearray()
     offsets = []
     for s in strings:
@@ -43,12 +48,16 @@ def build_dex(descriptors, extra_strings=()):
     struct.pack_into("<I", header, 36, header_size)
     struct.pack_into("<I", header, 40, 0x12345678)
     struct.pack_into("<II", header, 56, len(strings), string_ids_off)
-    struct.pack_into("<II", header, 64, len(descriptors), type_ids_off)
+    struct.pack_into("<II", header, 64, len(types), type_ids_off)
+    struct.pack_into("<II", header, 96, len(descriptors), class_defs_off)
     body = bytearray()
     for off in offsets:
         body += struct.pack("<I", off)
-    for i in range(len(descriptors)):
+    for i in range(len(types)):
         body += struct.pack("<I", i)
+    for i in range(len(descriptors)):
+        # class_def_item 32 字节，头一个 u32 是 class_idx
+        body += struct.pack("<I", i) + b"\x00" * 28
     return bytes(header) + bytes(body) + bytes(string_data)
 
 

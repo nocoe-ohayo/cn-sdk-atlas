@@ -135,7 +135,9 @@ class TestScan(unittest.TestCase):
         self.assertEqual(by_id["getui"].confidence, "low")
 
     def test_manifest_component_class_scan(self):
-        # dex 混淆了，但 Manifest 组件类名还在（utf8 池 + 长类名）
+        # dex 混淆了、Manifest 组件类名还在（utf8 池 + 长类名）：
+        # 但 dex 里没有任何这个包的类，组件证据只能给 medium
+        # （手写一条假 service 就能凑，split/加固也长这样）
         manifest = build_axml([
             "com.example.myapp",
             "cn.jpush.android.service.PushService",
@@ -146,7 +148,7 @@ class TestScan(unittest.TestCase):
         by_id = {m.sdk["id"]: m for m in matches}
         self.assertIn("jpush", by_id)
         self.assertIn("umeng-push", by_id)
-        self.assertEqual(by_id["jpush"].confidence, "high")
+        self.assertEqual(by_id["jpush"].confidence, "medium")
         self.assertIn("Manifest 组件", by_id["jpush"].confidence_label)
 
     def test_plain_xml_manifest(self):

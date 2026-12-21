@@ -142,15 +142,17 @@ class TestMissingPieces(unittest.TestCase):
         self.assertIn("umeng-analytics", {m.sdk["id"] for m in r.matches})
 
     def test_bundle_like_without_config_warns(self):
-        # AAB 现在真扫了（见 test_aab.py）；但没 BundleConfig.pb
-        # 的 base/ 结构不认，免得 APK 里塞假模块证据
+        # 没 BundleConfig.pb、也没有根目录 APK 结构、只有模块
+        # 结构的，照样按 AAB 扫并警告：删掉 BundleConfig.pb
+        # 不该让整包瞎掉。（根目录是 APK 又塞 base/ 的不扫
+        # 模块，见 test_aab 的 bundle_like_without_config。）
         r = self.scan_zip({
             "base/dex/classes.dex": build_dex(
                 ["Lcom/umeng/analytics/MobclickAgent;"]),
             "base/manifest/AndroidManifest.xml": build_axml(["JPUSH_APPKEY"]),
         })
         self.assertTrue(any("BundleConfig.pb" in w for w in r.warnings))
-        self.assertEqual(r.matches, [])
+        self.assertIn("umeng-analytics", {m.sdk["id"] for m in r.matches})
 
 
 class TestCliHardlink(unittest.TestCase):
@@ -295,8 +297,8 @@ class TestBrowserZip(unittest.TestCase):
         self.assertIn("jpush", r["ids"])  # 退回字符串扫描，key 还在
 
     def test_js_no_dex_bundle_like_and_unknown_family(self):
-        # 没 BundleConfig.pb 的 base/ 结构 JS 版也不认（真 AAB 见
-        # test_aab.py 的 JS parity）
+        # 没 BundleConfig.pb 的纯模块结构 JS 版也照扫并警告，
+        # 和 Python 版一致
         with TemporaryDirectory() as td:
             apk = Path(td) / "app.aab"
             with zipfile.ZipFile(apk, "w") as zf:
@@ -307,7 +309,8 @@ class TestBrowserZip(unittest.TestCase):
                             build_axml(["JPUSH_APPKEY"]))
             r = run_js(apk)
         self.assertTrue(any("BundleConfig.pb" in w for w in r["warnings"]))
-        self.assertTrue(any("未找到 classes" in w for w in r["warnings"]))
+        self.assertFalse(any("未找到 classes" in w for w in r["warnings"]))
+        self.assertIn("jpush", r["ids"])
 
 
 if __name__ == "__main__":

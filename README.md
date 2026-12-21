@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它，它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。
 
 不想装东西的话浏览器版在这，文件不上传，本地扫：
 
@@ -92,17 +92,17 @@ aab 也是。支持是真支持，`base/` 和 dynamic feature module 都扫，�
 
 apk 本质是个 zip，不用反编译。
 
-dex 只看 header 里的 `string_ids` / `type_ids`，拿包名前缀去对 type table 里的 class descriptor。字符串常量里写了个类名不算证据。以前扫过全 dex 的原始字符串，真实 dex 的长度前缀会粘到类名上，漏报，学乖了。
+dex 看 header 里的 `class_defs` 和 `type_ids`。`class_defs` 里真定义了的类才算装了；`type_ids` 里只是被引用、类本身不在包里的（compileOnly 依赖、mediation adapter 引用了没装的广告 SDK），只给 medium，引用了不等于装了，以前这块报 high，误报过。字符串常量里写了个类名不算证据。以前扫过全 dex 的原始字符串，真实 dex 的长度前缀会粘到类名上，漏报，学乖了。dex 编号还得从 `classes.dex` 开始连续，缺号后面的 ART 根本不加载，认了是误报。
 
 `lib/<abi>/` 看 `.so` 文件名，还验 ELF header。0 字节空文件、塞在 assets 里的假 .so，不算。
 
-manifest 读 meta-data 和组件（activity/service/receiver/provider）的 `android:name`。字符串池里躺着一个带点的字符串不算。组件名一般混淆后还活着，dex 包名全没了就靠它兜底。
+manifest 读 meta-data 和组件（activity/service/receiver/provider）的 `android:name`。字符串池里躺着一个带点的字符串不算。组件名一般混淆后还活着，但光声明个组件、dex 里没有任何这个包的类，只能给 medium——手写一条假 service 就能凑证据，这事不能装没看见。
 
-aab 不一样。靠内容认格式（zip 里有没有 `BundleConfig.pb`），不看扩展名。根目录同时有 apk 那套结构的话按 apk 扫——往 apk 里塞个空 `BundleConfig.pb` 想让扫描器瞎掉，这招试过了，不行。它的 manifest 不是 binary XML，是 aapt2 的 protobuf `XmlNode`，所以手写了个小的 wire parser，还是零依赖。证据规则跟 apk 一样：`assets/`、`root/`、`BUNDLE-METADATA/` 不算，Android 不从那儿加载代码。
+aab 不一样。靠内容认格式，不看扩展名。根目录 apk 结构和模块结构同时在的话两套都扫——往 aab 根目录塞个干净的 `classes.dex`、或者往 apk 里塞 `BundleConfig.pb` + `base/`，只扫一套另一套正好藏 SDK。没 `BundleConfig.pb` 但只有模块结构的也照扫，删个文件不该让整包瞎掉。它的 manifest 不是 binary XML，是 aapt2 的 protobuf `XmlNode`，所以手写了个小的 wire parser，还是零依赖。`assets/`、`BUNDLE-METADATA/` 里的 dex/.so 不算证据，Android 不从那儿加载；但模块 `root/` 例外，官方格式说 root 里的文件会原样搬到生成 apk 的根目录，`root/classes2.dex` 是真能加载的，以前不认，漏过。assets 里藏的插件 dex/apk 不算证据，但会警告，动态加载的 SDK 就藏那儿。重复条目两份都扫，塞十万个垃圾条目把 dex 挤到后面也照扫，藏匿手法这块我跟自己较上劲了。
 
 解压全程流式带上限（单个 dex 64MiB，总共 256MiB），zip bomb 跳过加警告，不把你 CI 炸了。
 
-confidence 分三档。high 是包名命中。medium 是只有 .so / meta-key 证据，申报表里标「请人工确认」，别跟 high 一样直接抄。low 是共用 meta-key 分不清的候选，单独一区，不进正式清单。标签里还会写清证据来源，.so+meta 双证据凑出来的 high 不会冒充包名实锤。
+confidence 分三档。high 是包名命中（类真定义在 dex 里）。medium 是只有 .so / meta-key / 类型引用 / 组件声明这类弱证据，申报表里标「请人工确认」，别跟 high 一样直接抄。low 是共用 meta-key 分不清的候选，单独一区，不进正式清单。标签里还会写清证据来源，.so+meta 双证据凑出来的 high 不会冒充包名实锤。
 
 共用 key 这事很坑。友盟统计和友盟推送共用 `UMENG_APPKEY`，极光三兄弟共用 `JPUSH_APPKEY`，百度/高德的地图和定位也共用。处理办法：一旦某个兄弟被独有 key（比如 `JPUSH_CHANNEL`）或者包名确认了，只靠共用 key 撑着的兄弟降到 low 候选。不删，因为它可能真跟兄弟一起装了、只是 dex 被混淆了。
 

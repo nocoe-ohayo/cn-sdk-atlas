@@ -106,16 +106,28 @@ class TestDexNamingAndShape(unittest.TestCase):
                               ("AndroidManifest.xml", build_axml())])
             self.assertNotIn("umeng-analytics", ids(r), name)
             self.assertTrue(any("no dex" in w for w in r.warnings), name)
-        for name in ("classes.dex", "classes2.dex", "classes10.dex"):
+        # 编号必须从 classes.dex 开始连续：ART 缺号就停，
+        # 只有 classes2/classes10 的 dex 根本不加载
+        for name in ("classes2.dex", "classes10.dex"):
             r = scan_entries([(name, build_dex([UMENG])),
                               ("AndroidManifest.xml", build_axml())])
-            self.assertIn("umeng-analytics", ids(r), name)
-
-    def test_array_descriptor_counts_dotted_does_not(self):
-        # 只引用了 SDK 类的数组型，type_ids 里是 [Lcom/...;，旧版漏报
-        r = scan_entries([("classes.dex", build_dex(["[L" + UMENG[1:]])),
+            self.assertNotIn("umeng-analytics", ids(r), name)
+            self.assertTrue(any("编号不连续" in w for w in r.warnings), name)
+        r = scan_entries([("classes.dex", build_dex([UMENG])),
                           ("AndroidManifest.xml", build_axml())])
         self.assertIn("umeng-analytics", ids(r))
+
+    def test_array_descriptor_counts_dotted_does_not(self):
+        # 只引用了 SDK 类的数组型，type_ids 里是 [Lcom/...;，
+        # 类本身不在包里：算引用证据 medium，不算 package high
+        r = scan_entries([("classes.dex", build_dex(
+                              ["Lcom/example/Main;"],
+                              referenced=["[L" + UMENG[1:]])),
+                          ("AndroidManifest.xml", build_axml())])
+        m = {x.sdk["id"]: x for x in r.matches}["umeng-analytics"]
+        self.assertEqual(m.confidence, "medium")
+        self.assertTrue(any(e.startswith("package-ref:")
+                            for e in m.evidence))
         # 点分写法和带连字符的段在 dex 里不存在，是伪造描述符
         for bad in ("Lcom.umeng.analytics.Foo;",
                     "Lcom/umeng/analytics/Foo-Bar;",
@@ -300,8 +312,9 @@ class TestAliasBombs(unittest.TestCase):
         struct.pack_into("<II", head, 64, n, header + 4)
         blob = bytes(head) + struct.pack("<I", data_off) \
             + b"\x00\x00\x00\x00" * n + sdata
-        out = detector._dex_descriptors(blob)
-        self.assertEqual(len(out), 1)
+        defined, referenced = detector._dex_descriptors(blob)
+        self.assertEqual(len(referenced), 1)
+        self.assertEqual(defined, [])  # 没 class_defs，只是引用
 
     def test_oversized_reads_charge_budget(self):
         # 超限中止的解压也要记账，不然一百个模块各解一遍 64MiB，

@@ -58,9 +58,11 @@ class TestAabScan(unittest.TestCase):
         self.assertIn("package:com.umeng.analytics",
                       m["umeng-analytics"].evidence)
         self.assertIn("meta:UMENG_APPKEY", m["umeng-analytics"].evidence)
-        # 组件类名 + .so，dex 里没 bugly 包名也认得出来
+        # 组件类名 + .so 双证据 high；dex 里没 bugly 类，
+        # 组件证据单独看是 manifest-class-ref（弱证据）
         self.assertEqual(m["bugly"].confidence, "high")
-        self.assertIn("manifest-class:com.tencent.bugly", m["bugly"].evidence)
+        self.assertIn("manifest-class-ref:com.tencent.bugly",
+                      m["bugly"].evidence)
         self.assertIn("so:libBugly.so", m["bugly"].evidence)
         self.assertEqual(r.warnings, [])
 
@@ -107,8 +109,9 @@ class TestAabScan(unittest.TestCase):
         self.assertIn("so:libBugly.so", m["bugly"].evidence)
 
     def test_fake_paths_not_evidence(self):
-        # assets/root/BUNDLE-METADATA 里塞的 dex/.so Android 不加载，
-        # base/lib 里的假 ELF 也不算——和 APK 版一个口径
+        # assets/BUNDLE-METADATA 里塞的 dex Android 不加载，
+        # base/lib 里的假 ELF 也不算；但 root/lib 的 .so 会被
+        # 搬到生成 APK 的 lib/ 下，是真证据（见下面断言）
         r = self.scan(
             {"base": dict(descriptors=[MAIN],
                           manifest=build_proto_manifest(),
@@ -119,8 +122,11 @@ class TestAabScan(unittest.TestCase):
                 "BUNDLE-METADATA/dex/classes.dex": build_dex([BUGLY]),
                 "base/res/raw/classes.dex": build_dex([ALIPAY]),
             })
-        self.assertEqual(r.matches, [])
+        # 只有 root/lib 的真 ELF 算数（bugly medium），
+        # assets/res/BUNDLE-METADATA 里的 dex 全不算
+        self.assertEqual({m.sdk["id"] for m in r.matches}, {"bugly"})
         self.assertTrue(any("不是合法 ELF" in w for w in r.warnings))
+        self.assertTrue(any("代码载荷" in w for w in r.warnings))
 
     def test_bundle_like_without_config_not_scanned(self):
         # 没 BundleConfig.pb 就不认模块路径：APK 里塞 base/dex
@@ -142,7 +148,7 @@ class TestAabScan(unittest.TestCase):
         self.assertTrue(any("未找到 classes" in w for w in r.warnings))
         self.assertTrue(any("未找到 AndroidManifest" in w for w in r.warnings))
 
-    def test_duplicate_module_dex_first_wins(self):
+    def test_duplicate_module_dex_both_scanned(self):
         with TemporaryDirectory() as td:
             aab = Path(td) / "app.aab"
             with py_warnings.catch_warnings():
@@ -154,8 +160,9 @@ class TestAabScan(unittest.TestCase):
                     zf.writestr("base/manifest/AndroidManifest.xml",
                                 build_proto_manifest())
             r = scan_aab_detailed(aab, SDKS)
+        # 重复条目两份都扫：只扫第一份，第二份正好藏 SDK
         self.assertIn("umeng-analytics", ids(r))
-        self.assertNotIn("bugly", ids(r))
+        self.assertIn("bugly", ids(r))
         self.assertTrue(any("重复条目" in w for w in r.warnings))
 
     def test_extension_does_not_matter(self):
@@ -204,8 +211,10 @@ class TestProtoManifest(unittest.TestCase):
                          "com.umeng.analytics.MobclickActivity"),
             ]))])
         m = ids(self.scan_manifest(manifest))
-        self.assertIn("manifest-class:com.tencent.bugly", m["bugly"].evidence)
-        self.assertIn("manifest-class:com.umeng.analytics",
+        # dex 里没这两个包的类，组件证据降为 ref（medium）
+        self.assertIn("manifest-class-ref:com.tencent.bugly",
+                      m["bugly"].evidence)
+        self.assertIn("manifest-class-ref:com.umeng.analytics",
                       m["umeng-analytics"].evidence)
 
     def test_unknown_fields_skipped(self):
