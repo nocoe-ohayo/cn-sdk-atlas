@@ -1,36 +1,38 @@
 # cn-sdk-atlas
 
-**English** | [Simplified Chinese](README.zh-CN.md)
+[中文版](README.zh-CN.md)
 
-An open fingerprint dataset of Chinese Android SDKs, plus a tiny APK scanner.
+which chinese sdks are inside an apk? this tries to answer that,
+and turns the result into the declaration table app stores make
+you fill in.
 
-[![tests](https://github.com/nocoe-ohayo/cn-sdk-atlas/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/cn-sdk-atlas/actions/workflows/test.yml)
-![license](https://img.shields.io/badge/license-MIT-green)
-
-**▶ [Try the live demo](https://nocoe-ohayo.github.io/cn-sdk-atlas/)** —
-drag an APK in and scan it locally in your browser, zero upload, then
-export the declaration form (Markdown download / TSV copy-paste).
+demo, runs in your browser so the apk never leaves your machine:
+https://nocoe-ohayo.github.io/cn-sdk-atlas/
 
 ![cn-sdk-atlas browser demo (Chinese UI) scanning a sample APK](assets/screenshot.png)
 
-## Why
+## why i made this
 
-Filing a Chinese app-store privacy declaration means listing every
-third-party SDK you embed. Every time a submission gets rejected, you
-end up digging through blog posts and each SDK's integration docs,
-piecing together package-name prefixes by hand. I looked around and
-found that this knowledge is scattered across tables in articles —
-there is no open dataset a program can reference directly. Exodus
-Privacy's tracker database is great, but it mostly covers Western
-SDKs; Chinese ones like Umeng, Getui and Pangle are poorly covered.
+the sdk declaration form is painful. app gets rejected, you go dig
+through every sdk's integration docs figuring out which package
+prefix belongs to who, fill in the table, get rejected again
+because a privacy link was wrong. did that by hand a few times,
+got tired of it.
 
-So this repo exists: a JSON dataset (package-name prefixes, `.so`
-file names, Manifest meta-data keys, vendor, category, and the types
-of data collected), plus a zero-dependency Python CLI. Feed it an APK
-and it spits out a Markdown table you can paste into your declaration
-materials and edit from there.
+exodus privacy has a tracker database but it's mostly western
+sdks — umeng, getui, pangle and friends are barely in there. so i
+started collecting the fingerprints myself: package prefixes, .so
+names, manifest meta-data keys. 63 sdks so far, all in
+`data/sdks.json`. the scanner is plain python with no dependencies,
+feed it an apk and it prints a markdown table you can paste into
+your declaration and fix up.
 
-## Quick start
+rough edges, honestly: the fingerprints come from public docs, so
+some are probably outdated or just wrong. a match means "probably
+in there", not proof. check the output by hand before you file,
+stores have rejected people for less.
+
+## quick start
 
 ```bash
 git clone https://github.com/nocoe-ohayo/cn-sdk-atlas
@@ -117,7 +119,7 @@ matches = scan_apk("app.apk", load_dataset())
 print(to_markdown(matches, "app.apk"))
 ```
 
-## How it works
+## how it works
 
 An APK is just a zip; no decompilation needed:
 
@@ -162,7 +164,7 @@ one-click link that opens a prefilled GitHub issue. Candidates can
 also be your own code or an open-source library, so confirm what
 they are before filing or reporting them.
 
-## Dataset
+## the dataset
 
 [`data/sdks.json`](data/sdks.json) — currently 63 entries, covering
 analytics, push, ads, maps/location, payments, IM, RTC, crash
@@ -207,29 +209,20 @@ docs, and prefixes may change as versions update. A match only means
 "probably installed" — verify by hand before filing, and don't come
 looking for me if the store rejects you 😅
 
-## Contributing
+## contributing
 
-Missing an SDK you use? A fingerprint is wrong? Just edit
-`data/sdks.json` and open a PR, copying the format of the existing
-entries. Ideally include a source in the PR (an integration-docs link,
-or an `aapt dump` / jadx screenshot) to make verification easy. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for details.
+missing an sdk, or a fingerprint is wrong? edit `data/sdks.json`
+and open a pr. [CONTRIBUTING.md](CONTRIBUTING.md) has the boring
+bits — mainly that there are 3 copies of the dataset to keep in
+sync, and i want a source link before i merge a fingerprint.
 
-## Disclaimer
+## notes
 
-This project only does static fingerprint matching. It does not
-guarantee that detection results are complete or accurate, and it is
-not a substitute for a manual audit or the SDK vendors' own privacy
-compliance documentation.
+static fingerprint matching only, not a compliance audit and not
+a guarantee. MIT, do whatever with it.
 
-## License
-
-MIT
-
-## nocoe's Android security toolbox
-
-- [MetaXray](https://github.com/nocoe-ohayo/metaxray) — zero-upload image metadata audit/cleaning, runs locally in your browser, recheck 100→0
-- **cn-sdk-atlas** (this repo) — Chinese Android SDK fingerprint dataset + detection CLI, 63 SDKs
-- [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — zero-dependency APK security scanning CLI, 34 rules, SARIF output
-- [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 16 Agent Skills that let an AI audit APKs like an Android security researcher
-- [VulnTriage MCP](https://github.com/nocoe-ohayo/vulntriage-mcp) — deterministic vulnerability triage MCP tools: scoring / CVSS / deduplication / Jira drafts
+other stuff i made:
+[metaxray](https://github.com/nocoe-ohayo/metaxray) ·
+[apkhawk](https://github.com/nocoe-ohayo/apkhawk) ·
+[android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) ·
+[vulntriage-mcp](https://github.com/nocoe-ohayo/vulntriage-mcp)
