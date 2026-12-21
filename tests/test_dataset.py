@@ -46,6 +46,25 @@ class TestDataset(unittest.TestCase):
                 seen[p] = s["id"]
 
 
+    def test_no_unverified_so_fingerprints(self):
+        # 这几个 so 名查无出处（疑似按 lib+SDK名 拼造），不许再加回来；
+        # gatewayauth 是阿里云号码认证，别挂回闪验
+        banned = {"libkwad.so", "libgetuiext.so", "libgetui.so",
+                  "libtalkingdata.so", "libSunflower.so"}
+        for s in SDKS:
+            self.assertFalse(banned & set(s["so_files"]), s["id"])
+        by_id = {s["id"]: s for s in SDKS}
+        self.assertNotIn("com.mobile.auth.gatewayauth",
+                         by_id["shanyan"]["package_prefixes"])
+        self.assertIn("com.mobile.auth.gatewayauth",
+                      by_id["aliyun-pnvs"]["package_prefixes"])
+        # 乐固新版 so 带版本号，裸名会漏检
+        self.assertEqual(by_id["tencent-legu"]["so_files"],
+                         ["libshella*.so", "libshellx*.so"])
+        # com.kwai 太宽，会误伤 KOOM 等快手其他组件
+        self.assertNotIn("com.kwai", by_id["kuaishou-ads"]["package_prefixes"])
+
+
     def test_packaged_copy_in_sync(self):
         # pip 安装带的是包内副本，两份不一致 = 装完用的数据和仓库里看的不一样
         packaged = (ROOT / "cn_sdk_atlas" / "data" / "sdks.json").read_text(encoding="utf-8")

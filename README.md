@@ -81,7 +81,7 @@ so you can judge for yourself.
 
 ## 数据集 / Dataset
 
-[`data/sdks.json`](data/sdks.json)，目前 55 个，覆盖统计、推送、广告、
+[`data/sdks.json`](data/sdks.json)，目前 56 个，覆盖统计、推送、广告、
 地图定位、支付、IM、RTC、崩溃、加固等类别。每条长这样：
 
 ```json
