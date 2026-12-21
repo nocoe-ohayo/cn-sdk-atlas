@@ -2,6 +2,7 @@
 
 用法:
     python -m cn_sdk_atlas scan app.apk
+    python -m cn_sdk_atlas scan app.aab          # AAB 也行，靠内容认
     python -m cn_sdk_atlas scan app.apk --format json
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas list          # 看看数据集里都有啥
@@ -26,15 +27,15 @@ _CONF_RANK = {"low": 1, "medium": 2, "high": 3}
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cn-sdk-atlas",
-        description="Detect Chinese third-party SDKs inside an APK. "
-        "检测 APK 里集成的国产第三方 SDK。",
+        description="Detect Chinese third-party SDKs inside an APK or AAB. "
+        "检测 APK/AAB 里集成的国产第三方 SDK。",
     )
     # --data 放子命令前后都行，之前只能放前面，放错位置直接报错还不提示
     parser.add_argument("--data", help="path to sdks.json (default: bundled dataset)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_scan = sub.add_parser("scan", help="scan an APK and print a Markdown table")
-    p_scan.add_argument("apk", help="path to .apk file")
+    p_scan = sub.add_parser("scan", help="scan an APK/AAB and print a Markdown table")
+    p_scan.add_argument("apk", help="path to .apk or .aab file")
     p_scan.add_argument("--format", choices=["markdown", "json", "declaration"], default="markdown")
     p_scan.add_argument("-o", "--output", help="write result to file instead of stdout")
     p_scan.add_argument(

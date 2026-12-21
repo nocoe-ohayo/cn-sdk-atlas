@@ -2,11 +2,11 @@
 
 [中文版](README.zh-CN.md)
 
-which chinese sdks are inside an apk? this tries to answer that,
+which chinese sdks are inside an apk (or an aab)? this tries to answer that,
 and turns the result into the declaration table app stores make
 you fill in.
 
-demo, runs in your browser so the apk never leaves your machine:
+demo, runs in your browser so the file never leaves your machine:
 https://nocoe-ohayo.github.io/cn-sdk-atlas/
 
 ![cn-sdk-atlas browser demo (Chinese UI) scanning a sample APK](assets/screenshot.png)
@@ -38,6 +38,7 @@ stores have rejected people for less.
 git clone https://github.com/nocoe-ohayo/cn-sdk-atlas
 cd cn-sdk-atlas
 python3 -m cn_sdk_atlas scan your-app.apk
+python3 -m cn_sdk_atlas scan your-app.aab   # bundles work too, no bundletool detour
 ```
 
 The output looks like this (actual output, run against a test APK
@@ -63,6 +64,7 @@ Detected 5 SDK(s). / 共检测到 5 个 SDK。
 Other ways to use it:
 
 ```bash
+python3 -m cn_sdk_atlas scan app.aab --format declaration  # same thing, straight from the bundle
 python3 -m cn_sdk_atlas scan app.apk --format declaration  # MIIT/app-store declaration list (five columns + confidence)
 python3 -m cn_sdk_atlas scan app.apk --format json   # for programs to consume
 python3 -m cn_sdk_atlas scan app.apk -o report.md    # write to a file (refuses to overwrite the APK/dataset itself)
@@ -73,7 +75,7 @@ python3 -m cn_sdk_atlas list                          # what's in the dataset
 
 Don't want to install Python? There's a browser version:
 **[nocoe-ohayo.github.io/cn-sdk-atlas](https://nocoe-ohayo.github.io/cn-sdk-atlas/)**
-(source in [`docs/index.html`](docs/index.html)) — drag an APK in and
+(source in [`docs/index.html`](docs/index.html)) — drag an APK or AAB in and
 scan it locally, zero upload. The scan result can be exported as the
 five-column declaration form right there: download it as Markdown, or
 copy TSV and paste it into Excel / an online sheet, with
@@ -115,7 +117,7 @@ You can also use it as a library:
 ```python
 from cn_sdk_atlas import load_dataset, scan_apk, to_markdown
 
-matches = scan_apk("app.apk", load_dataset())
+matches = scan_apk("app.apk", load_dataset())  # .aab works too (scan_aab is an alias)
 print(to_markdown(matches, "app.apk"))
 ```
 
@@ -137,6 +139,20 @@ An APK is just a zip; no decompilation needed:
   — a dotted string just lying in the string pool doesn't count.
   Component names usually survive obfuscation, so they're the fallback
   when dex package names are wiped out entirely.
+
+AABs get scanned directly, no converting to a universal APK first.
+The format is detected from the contents (`BundleConfig.pb` in the
+zip), not the file extension, and every module is scanned —
+`base/` plus dynamic feature modules, since an SDK hiding in a
+feature module still has to go on the declaration form. The bundle
+manifest isn't binary XML, it's aapt2's protobuf `XmlNode`, so
+there's a small hand-written wire parser for it (still zero
+dependencies). Same evidence rules as APK: `assets/`, `root/` and
+`BUNDLE-METADATA/` don't count, Android doesn't load code from
+there. Honest caveat: the AAB tests use bundles I constructed to
+the documented layout and the aapt2 proto schema, not a real
+Play-uploaded bundle — if your real `.aab` scans weird, open an
+issue and tell me what it looks like inside.
 
 Decompression is streamed with caps the whole way (64MiB per dex,
 256MiB total); zip bombs are skipped with a warning instead of blowing

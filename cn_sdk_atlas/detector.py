@@ -17,6 +17,15 @@ APK 本质是个 zip。不反编译，只看三处指纹：
    的属性：字符串池里随便躺个点分字符串（meta-data 的 value、
    权限名、反射类名常量）不算装了 SDK，以前那样能凑 high。
 
+APK 和 AAB 都扫，靠内容认不靠扩展名：zip 里有 BundleConfig.pb
+就是 AAB，按模块扫 <module>/dex、<module>/manifest、
+<module>/lib（base + 动态功能模块都算，功能模块里的 SDK
+一样要申报）；没有就是 APK，扫根目录那套。AAB 的 manifest
+不是二进制 AXML，是 aapt2 的 protobuf XmlNode，下面手写了个
+wire 解析器读它，不引 protobuf 依赖。assets/、root/、
+BUNDLE-METADATA/ 里塞的 dex/.so 两边都不算证据——Android
+不会从那些地方加载代码。
+
 解压全程流式带上限：zip bomb 的 dex 解压后可以几个 G，
 无上限读进内存 CI 直接 OOM。超限的条目跳过并给 warning，
 不装作扫过了。
@@ -363,6 +372,10 @@ _COMPONENT_TAGS = {"activity", "activity-alias", "service", "receiver",
                    "provider", "application", "instrumentation"}
 
 
+def _is_android_ns(ns):
+    return ns.rstrip("/").endswith("/apk/res/android")
+
+
 def _resolve_class(name, pkg):
     # Manifest 里组件名可以写相对的（.PushService / PushService）
     if name.startswith("."):
@@ -417,11 +430,12 @@ def _parse_axml(blob):
                         # 属性名/值都得落在池子里，越界的当没这属性
                         if aname >= len(pool) or not pool[aname]:
                             continue
-                        # android:name 的 ns 是 schemas.android.com 那串；
-                        # 别的 ns 下同名属性（app:name）不算
+                        # android:name 的 ns 得是 .../apk/res/android
+                        # 本尊；res-auto 也带 schemas.android.com 字样，
+                        # 光查子串会被 app:name 冒充
                         if ans != 0xFFFFFFFF:
                             ns = pool[ans] if ans < len(pool) else None
-                            if not ns or "schemas.android.com" not in ns:
+                            if not ns or not _is_android_ns(ns):
                                 continue
                         if araw != 0xFFFFFFFF and araw < len(pool):
                             val = pool[araw]
@@ -450,6 +464,141 @@ def _parse_axml(blob):
     return meta, comps, {s for s in pool if s}, broken or not saw_el
 
 
+# AAB 的 manifest 是 protobuf（aapt2 Resources.proto 的 XmlNode），
+# 字段号照官方 schema：XmlNode.element=1；XmlElement 的
+# namespace_uri=2、name=3、attribute=4、child=5；XmlAttribute 的
+# namespace_uri=1、name=2、value=3（source/resource_id/compiled_item
+# 是 4/5/6，跳过）。手写 wire 解析，零依赖的老规矩。
+MAX_PROTO_DEPTH = 64      # manifest 正常嵌套不到 10 层，64 已经很宽
+MAX_PROTO_ELEMENTS = 100_000
+
+
+def _proto_fields(blob, start, end):
+    """迭代一段 protobuf 消息的 (field, wire, value)。
+
+    varint 回 int，length-delimited 回 bytes 切片，32/64 位回
+    原始字节。结构烂了（截断、wire type 非法、field 0、varint
+    超长）抛 ValueError，调用方整份放弃走 fallback——proto 没有
+    AXML 那种 chunk 边界可以跳过烂的接着扫。
+    """
+    pos = start
+    while pos < end:
+        key, pos = _proto_varint(blob, pos, end)
+        field, wire = key >> 3, key & 7
+        if field == 0:
+            raise ValueError("proto field 0")
+        if wire == 0:
+            value, pos = _proto_varint(blob, pos, end)
+            yield field, wire, value
+        elif wire == 2:
+            size, pos = _proto_varint(blob, pos, end)
+            if size > end - pos:
+                raise ValueError("proto length overrun")
+            yield field, wire, blob[pos:pos + size]
+            pos += size
+        elif wire in (1, 5):
+            size = 8 if wire == 1 else 4
+            if size > end - pos:
+                raise ValueError("proto fixed overrun")
+            yield field, wire, blob[pos:pos + size]
+            pos += size
+        else:  # 3/4 是已废弃的 group，6/7 不存在
+            raise ValueError(f"proto wire type {wire}")
+
+
+def _proto_varint(blob, pos, end):
+    result = shift = 0
+    for _ in range(10):  # 64 位 varint 最多 10 字节
+        if pos >= end:
+            raise ValueError("proto varint truncated")
+        b = blob[pos]
+        pos += 1
+        result |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return result, pos
+        shift += 7
+    raise ValueError("proto varint too long")
+
+
+def _proto_str(raw):
+    # proto3 的 string 必须是合法 UTF-8，烂了就是整份不可信
+    return raw.decode("utf-8")
+
+
+def _parse_proto_manifest(blob):
+    """protobuf XmlNode manifest -> (meta_keys, components) 或 None。
+
+    认法和 AXML 一致：只认元素属性，meta-data 的 android:name
+    是 key、组件的 android:name 是类名；别的命名空间下的同名
+    属性（app:name）不算，meta-data 的 value、文本节点里写个
+    key 也不算。根元素不是 manifest 就不是 manifest，回 None
+    让调用方走 fallback，别把任意 proto 当清单读。
+    """
+    try:
+        root = None
+        for field, wire, value in _proto_fields(blob, 0, len(blob)):
+            if field == 1 and wire == 2:
+                root = value  # oneof element，后出现的覆盖先前的
+        if root is None:
+            return None
+        meta, comps, pkg = set(), set(), ""
+        # 显式栈迭代，嵌套再深也不爆 Python 递归
+        stack = [(root, 0)]
+        elements = 0
+        while stack:
+            raw, depth = stack.pop()
+            if depth > MAX_PROTO_DEPTH:
+                return None
+            elements += 1
+            if elements > MAX_PROTO_ELEMENTS:
+                return None
+            tag = ""
+            attrs = {}
+            children = []
+            for field, wire, value in _proto_fields(raw, 0, len(raw)):
+                if wire != 2:
+                    continue
+                if field == 3:
+                    tag = _proto_str(value)
+                elif field == 4:
+                    ns = name = val = ""
+                    for af, aw, av in _proto_fields(value, 0, len(value)):
+                        if aw != 2:
+                            continue
+                        if af == 1:
+                            ns = _proto_str(av)
+                        elif af == 2:
+                            name = _proto_str(av)
+                        elif af == 3:
+                            val = _proto_str(av)
+                    # 无 ns 的放行（manifest 的 package 就没 ns），
+                    # 有 ns 得是 android 本尊，和 AXML 版一个口径
+                    if name and val and (not ns or _is_android_ns(ns)):
+                        attrs[name] = val
+                elif field == 5:
+                    children.append(value)
+            if depth == 0:
+                if tag != "manifest":
+                    return None
+                pkg = attrs.get("package", pkg)
+            elif tag == "meta-data" and attrs.get("name"):
+                meta.add(attrs["name"])
+            elif tag in _COMPONENT_TAGS:
+                if attrs.get("name"):
+                    comps.add(attrs["name"])
+                if attrs.get("targetActivity"):
+                    comps.add(attrs["targetActivity"])
+            for child in reversed(children):
+                # XmlNode 里 element=1 才是元素，text=2 是文本节点不算
+                for field, wire, value in _proto_fields(
+                        child, 0, len(child)):
+                    if field == 1 and wire == 2:
+                        stack.append((value, depth + 1))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return meta, {_resolve_class(c, pkg) for c in comps}
+
+
 def _manifest_info(blob, warnings):
     """Manifest -> (meta_keys, component 类名集)。
 
@@ -474,8 +623,15 @@ def _manifest_info(blob, warnings):
             "AndroidManifest.xml 是畸形 AXML，解析失败，退回字符串扫描，"
             "meta-key 可能漏报、组件类名不计证据。malformed manifest")
         return _strings(blob), set()
+    # AAB 的 manifest（和 aapt2 --proto-format 的中间产物）是
+    # protobuf XmlNode。明文 XML 以 < 开头，先分开再试 proto，
+    # 免得 proto 里某个属性值带 < 和 manifest 字样被当明文抽。
+    if not blob.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<"):
+        proto = _parse_proto_manifest(blob)
+        if proto is not None:
+            return proto
     text = blob.decode("utf-8", "replace")
-    if "<" in text and "manifest" in text:
+    if text.lstrip("\ufeff \t\r\n").startswith("<") and "manifest" in text:
         # apktool 的明文 XML：只抽 meta-data/组件标签的 name 属性，
         # 别的属性值（value 里写个类名）不算
         pkg_m = re.search(r"""<manifest\b[^>]*\bpackage\s*=\s*["']([^"']*)["']""", text)
@@ -497,8 +653,9 @@ def _manifest_info(blob, warnings):
                 comps.add(_resolve_class(ta.group(1), pkg))
         return meta, comps
     warnings.append(
-        "AndroidManifest.xml 无法解析（既不是 AXML 也不是明文 XML），"
-        "退回字符串扫描，meta-key 可能漏报。unparseable manifest")
+        "AndroidManifest.xml 无法解析（AXML/明文 XML/protobuf 都不是或已损坏），"
+        "退回字符串扫描，meta-key 可能漏报、组件类名不计证据。"
+        "unparseable manifest")
     return _strings(blob), set()
 
 
@@ -622,7 +779,43 @@ def unknown_issue_url(candidates: list[dict]) -> str:
         quote(unknown_issue_body(candidates), safe="")))
 
 
+def _classify_entry(name: str, is_aab: bool):
+    """zip 条目 -> (kind, abi, module)，kind 是 dex/manifest/so/None。
+
+    APK 认根目录那套；AAB 认每个模块目录下的 dex/、manifest/、
+    lib/<abi>/（base 和动态功能模块一视同仁）。两种格式里
+    assets/、root/、BUNDLE-METADATA/ 下的同名文件都不算——
+    Android 不会从那儿加载 dex/.so，塞进去的只能是假证据。
+    """
+    parts = name.split("/")
+    base = parts[-1]
+    if is_aab:
+        module = parts[0]
+        if module in ("BUNDLE-METADATA", "META-INF") or len(parts) < 3:
+            return None, None, None
+        if (len(parts) == 3 and parts[1] == "dex"
+                and re.fullmatch(r"classes\d*\.dex", base)):
+            return "dex", None, module
+        if (len(parts) == 3 and parts[1] == "manifest"
+                and base == "AndroidManifest.xml"):
+            return "manifest", None, module
+        if (len(parts) == 4 and parts[1] == "lib"
+                and parts[2] in _ABI_MACHINE
+                and base.lower().endswith(".so")):
+            return "so", parts[2], module
+        return None, None, None
+    if (len(parts) == 3 and parts[0] == "lib" and parts[1] in _ABI_MACHINE
+            and base.lower().endswith(".so")):
+        return "so", parts[1], None
+    if len(parts) == 1 and re.fullmatch(r"classes\d*\.dex", base):
+        return "dex", None, None
+    if name == "AndroidManifest.xml":
+        return "manifest", None, None
+    return None, None, None
+
+
 def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
+    """扫一个 APK 或 AAB（靠内容认：有 BundleConfig.pb 就是 AAB）。"""
     warnings: list[str] = []
     descriptors: list[str] = []
     meta_keys: set[str] = set()
@@ -632,27 +825,34 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
     dex_seen = manifest_seen = False
     names = []
 
+    modules: set[str] = set()
     with zipfile.ZipFile(apk_path) as zf:
         infos = zf.infolist()
         if len(infos) > MAX_ENTRIES:
             warnings.append(f"条目数 {len(infos)} 超过上限 {MAX_ENTRIES}，只扫前面的。")
             infos = infos[:MAX_ENTRIES]
+        names = [info.filename for info in infos]
+        # AAB 靠 BundleConfig.pb 认，不靠扩展名：改名成 .apk 的
+        # bundle 一样扫得动；反过来 APK 里塞个 base/dex 冒充
+        # bundle 证据，没 BundleConfig.pb 就不认模块路径。
+        is_aab = "BundleConfig.pb" in names
         seen: set[str] = set()
         for info in infos:
             name = info.filename
-            names.append(name)
+            kind, abi, module = _classify_entry(name, is_aab)
             if name in seen:
                 # 重复条目只认第一份；dex/manifest 重复多半是塞假货，
                 # 别静默吞了
-                if name == "AndroidManifest.xml" or re.fullmatch(
-                        r"classes\d*\.dex", name):
+                if kind in ("dex", "manifest"):
                     warnings.append(f"重复条目 {name}，只扫第一份。")
                 continue
             seen.add(name)
-            parts = name.split("/")
-            base = parts[-1]
-            if (len(parts) == 3 and parts[0] == "lib" and parts[1] in _ABI_MACHINE
-                    and base.lower().endswith(".so")):
+            if kind is None:
+                continue
+            if module:
+                modules.add(module)
+            base = name.rsplit("/", 1)[-1]
+            if kind == "so":
                 # 只读头 64 字节验 ELF，不把整个 .so 解出来
                 try:
                     with zf.open(info) as fh:
@@ -660,11 +860,11 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
                 except Exception as e:
                     warnings.append(f"{name} 读取失败已跳过：{e}")
                     continue
-                if _is_elf(head, parts[1]):
+                if _is_elf(head, abi):
                     so_files.add(base)
                 else:
                     warnings.append(f"{name} 不是合法 ELF（空文件或伪造），不计为证据。")
-            elif len(parts) == 1 and re.fullmatch(r"classes\d*\.dex", base):
+            elif kind == "dex":
                 dex_seen = True
                 blob = _read_capped(zf, info, MAX_DEX_BYTES, budget, warnings)
                 if blob is None:
@@ -676,30 +876,38 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
                         f"其中 SDK 可能漏报。")
                 else:
                     descriptors.extend(descs)
-            elif name == "AndroidManifest.xml":
+            elif kind == "manifest":
                 manifest_seen = True
                 blob = _read_capped(zf, info, MAX_MANIFEST_BYTES, budget, warnings)
                 if blob is not None:
                     if not blob:
                         warnings.append(
-                            "AndroidManifest.xml 为空，meta-key/组件类名"
+                            f"{name} 为空，meta-key/组件类名"
                             "无法检测，结果可能不完整。empty manifest")
                     mk, comps = _manifest_info(blob, warnings)
                     meta_keys |= mk
                     components |= comps
 
-    # 没 dex / 没 manifest / 拿 AAB 当 APK 扫，以前全是静默「未检测到」，
-    # 拿着空清单去申报最坑。缺啥喊啥。
-    if any(n.startswith("base/dex/") or n.startswith("base/manifest/")
-           or n == "BundleConfig.pb" for n in names):
+    # 没 dex / 没 manifest 以前全是静默「未检测到」，拿着空清单
+    # 去申报最坑。缺啥喊啥。
+    if is_aab and modules - {"base"}:
+        # 功能模块里的 SDK 一样要申报，扫是扫了，提醒一句它在里面
         warnings.append(
-            "看起来是 AAB（base/dex、base/manifest 结构）不是 APK，"
-            "根目录下没有可扫的 dex/manifest；请用 bundletool 生成的 "
-            "universal APK 再扫。looks like an AAB, not an APK")
+            "AAB 含 {} 个模块（{}），动态功能模块里的 SDK 已一并扫描，"
+            "申报时别漏。aab modules scanned: {}".format(
+                len(modules), ", ".join(sorted(modules)),
+                ", ".join(sorted(modules))))
+    if not is_aab and any(n.startswith("base/dex/")
+                          or n.startswith("base/manifest/") for n in names):
+        warnings.append(
+            "有 base/dex、base/manifest 结构但没有 BundleConfig.pb，"
+            "不像完整的 AAB，模块路径下的 dex/manifest 未扫描；"
+            "请确认文件没损坏，或用 bundletool 生成 universal APK 再扫。"
+            "looks like an AAB but BundleConfig.pb is missing")
     if not dex_seen:
         warnings.append(
             "未找到 classes*.dex：包名指纹无法检测，结果可能不完整"
-            "（无 dex 的 split 包/AAB/加固壳都会这样）。no dex found")
+            "（无 dex 的 split 包/加固壳都会这样）。no dex found")
     if not manifest_seen:
         warnings.append(
             "未找到 AndroidManifest.xml：meta-key/组件类名无法检测，"
@@ -843,8 +1051,14 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
 
 
 def scan_apk(apk_path: str | Path, sdks: list[dict]) -> MatchList:
+    """扫 APK 或 AAB 都行，靠内容认格式，不看扩展名。"""
     result = scan_apk_detailed(apk_path, sdks)
     return MatchList(result.matches, result.warnings, result.unknown_prefixes)
+
+
+# 同一个入口，名字给拿着 .aab 的人顺手用
+scan_aab = scan_apk
+scan_aab_detailed = scan_apk_detailed
 
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")

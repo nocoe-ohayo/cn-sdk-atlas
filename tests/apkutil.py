@@ -133,6 +133,121 @@ def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
     body = b"".join(chunks)
     return b"\x03\x00\x08\x00" + struct.pack("<I", 8 + len(body)) + body
 
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+
+
+def _pb_varint(n: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _pb_len(field: int, payload: bytes) -> bytes:
+    return _pb_varint(field << 3 | 2) + _pb_varint(len(payload)) + payload
+
+
+def _pb_str(field: int, s: str) -> bytes:
+    return _pb_len(field, s.encode("utf-8"))
+
+
+def _pb_attr(name, value, ns=ANDROID_NS, resource_id=0x01010003):
+    # XmlAttribute: namespace_uri=1 name=2 value=3 source=4
+    # resource_id=5 compiled_item=6。后三个真文件里都有，
+    # 构造器带上，免得解析器只在干净样本上能跑。
+    out = b""
+    if ns:
+        out += _pb_str(1, ns)
+    out += _pb_str(2, name) + _pb_str(3, value)
+    out += _pb_len(4, _pb_varint(1 << 3) + _pb_varint(7))  # source 行号
+    out += _pb_varint(5 << 3) + _pb_varint(resource_id)
+    # compiled_item: Item{str=2: String{value=1}}
+    out += _pb_len(6, _pb_len(2, _pb_str(1, value)))
+    return out
+
+
+def _pb_element(tag, attrs=(), children=(), ns_decls=()):
+    # XmlElement: namespace_declaration=1 namespace_uri=2 name=3
+    # attribute=4 child=5；child 是 XmlNode（element=1 / text=2）
+    out = b""
+    for prefix, uri in ns_decls:
+        out += _pb_len(1, _pb_str(1, prefix) + _pb_str(2, uri))
+    out += _pb_str(3, tag)
+    for a in attrs:
+        out += _pb_len(4, a)
+    for c in children:
+        out += _pb_len(5, c)
+    return out
+
+
+def _pb_node(element: bytes) -> bytes:
+    # XmlNode: element=1, source=3
+    return _pb_len(1, element) + _pb_len(
+        3, _pb_varint(1 << 3) + _pb_varint(1))
+
+
+def build_proto_manifest(meta_keys=(), components=(), package="com.example.myapp",
+                         meta_values=None, extra_children=(), app_attrs=()):
+    """AAB 里的 protobuf AndroidManifest.xml（aapt2 XmlNode）。
+
+    meta_values 给 meta-data 塞 value（value 里写个 key 名不算证据，
+    测解析器别乱认）。extra_children 是现成的 XmlNode 字节，
+    塞文本节点/异命名空间属性之类的假证据用。
+    """
+    meta_values = meta_values or {}
+    app_children = []
+    for c in components:
+        app_children.append(_pb_node(_pb_element(
+            "service", [_pb_attr("name", c)])))
+    for k in meta_keys:
+        app_children.append(_pb_node(_pb_element("meta-data", [
+            _pb_attr("name", k),
+            _pb_attr("value", meta_values.get(k, "some-app-key-value")),
+        ])))
+    app_children += list(extra_children)
+    app = _pb_element("application", list(app_attrs), app_children)
+    root = _pb_element(
+        "manifest",
+        [_pb_attr("package", package, ns="")],
+        [_pb_node(app)],
+        ns_decls=[("android", ANDROID_NS)])
+    return _pb_node(root)
+
+
+def make_aab(path: Path, modules=None, extra=None):
+    """按官方布局构造 AAB：BundleConfig.pb + 每模块 dex/manifest/lib。
+
+    modules: {模块名: dict(descriptors=, manifest=bytes, sos=,
+    dex_blobs={文件名: bytes})}，默认只有 base 空模块。
+    """
+    if modules is None:
+        modules = {"base": {}}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        # BundleConfig.pb 内容解析器不看，给个非空占位像真文件
+        zf.writestr("BundleConfig.pb", b"\x0a\x04test")
+        for mod, spec in modules.items():
+            dex_blobs = spec.get("dex_blobs")
+            if dex_blobs is None and spec.get("descriptors") is not None:
+                dex_blobs = {"classes.dex": build_dex(spec["descriptors"])}
+            for fname, blob in (dex_blobs or {}).items():
+                zf.writestr(f"{mod}/dex/{fname}", blob)
+            if spec.get("manifest") is not None:
+                zf.writestr(f"{mod}/manifest/AndroidManifest.xml",
+                            spec["manifest"])
+            for so in spec.get("sos", ()):
+                if isinstance(so, tuple):  # (路径, 内容) 自定义假证据
+                    zf.writestr(so[0], so[1])
+                else:
+                    zf.writestr(f"{mod}/lib/arm64-v8a/{so}", build_elf())
+        for name, blob in (extra or {}).items():
+            zf.writestr(name, blob)
+
+
 def make_apk(path: Path, descriptors=(), extra_strings=(),
              manifest: bytes = b"", sos=(), extra=None, dex_blob=None):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:

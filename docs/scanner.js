@@ -1,7 +1,9 @@
 // cn-sdk-atlas 浏览器版扫描器：和 Python 版同一套规则，零上传。
-// APK 只在本地内存里解析（zip 中央目录 + dex type_ids + manifest
-// 字符串池 + .so ELF 头），不发任何网络请求（数据集 sdks.json 除外）。
-// Node 里也能 require，测试靠这个保证两边行为一致。
+// APK/AAB 只在本地内存里解析（zip 中央目录 + dex type_ids +
+// manifest + .so ELF 头），不发任何网络请求（数据集 sdks.json 除外）。
+// AAB 靠 BundleConfig.pb 认，按模块扫 dex/manifest/lib，manifest
+// 是 protobuf XmlNode，下面手写 wire 解析。Node 里也能 require，
+// 测试靠这个保证两边行为一致。
 "use strict";
 
 const MAX_DEX = 64 * 1024 * 1024;
@@ -249,6 +251,10 @@ function dexDescriptors(u8) {
 const COMPONENT_TAGS = new Set(["activity", "activity-alias", "service",
   "receiver", "provider", "application", "instrumentation"]);
 
+function isAndroidNs(ns) {
+  return ns.replace(/\/+$/, "").endsWith("/apk/res/android");
+}
+
 function resolveClass(name, pkg) {
   if (name.startsWith(".")) return pkg ? pkg + name : name;
   if (!name.includes(".") && pkg) return pkg + "." + name;
@@ -331,7 +337,7 @@ function parseAxml(u8) {
             if (aname >= pool.length || !pool[aname]) continue;
             if (ans !== 0xffffffff) {
               const ns = ans < pool.length ? pool[ans] : null;
-              if (!ns || !ns.includes("schemas.android.com")) continue;
+              if (!ns || !isAndroidNs(ns)) continue;
             }
             let val = null;
             if (araw !== 0xffffffff && araw < pool.length) val = pool[araw];
@@ -362,6 +368,99 @@ function axmlStrings(u8) {
   return r ? r.pool : null;
 }
 
+// AAB 的 manifest 是 protobuf（aapt2 Resources.proto 的 XmlNode），
+// 字段号和 Python 版一致：XmlNode.element=1；XmlElement 的
+// name=3、attribute=4、child=5；XmlAttribute 的 namespace_uri=1、
+// name=2、value=3。手写 wire 解析，结构烂了抛错整份放弃。
+function protoFields(u8) {
+  const out = [];
+  let pos = 0;
+  const varint = () => {
+    let result = 0, shift = 0;
+    for (let i = 0; i < 10; i++) {
+      if (pos >= u8.length) throw new Error("proto varint truncated");
+      const b = u8[pos++];
+      result += (b & 0x7f) * 2 ** shift;
+      if (!(b & 0x80)) return result;
+      shift += 7;
+    }
+    throw new Error("proto varint too long");
+  };
+  while (pos < u8.length) {
+    const key = varint();
+    const field = Math.floor(key / 8), wire = key % 8;
+    if (field === 0) throw new Error("proto field 0");
+    if (wire === 0) {
+      out.push([field, wire, varint()]);
+    } else if (wire === 2 || wire === 1 || wire === 5) {
+      const size = wire === 2 ? varint() : wire === 1 ? 8 : 4;
+      if (size > u8.length - pos) throw new Error("proto length overrun");
+      out.push([field, wire, u8.subarray(pos, pos + size)]);
+      pos += size;
+    } else {
+      throw new Error("proto wire type " + wire);
+    }
+  }
+  return out;
+}
+
+function parseProtoManifest(u8) {
+  // 认法和 AXML 一致：只认元素属性，别的命名空间同名属性、
+  // meta-data 的 value、文本节点都不算。根元素不是 manifest
+  // 就回 null 让调用方走 fallback。
+  try {
+    const dec = new TextDecoder("utf-8", { fatal: true });
+    let root = null;
+    for (const [field, wire, value] of protoFields(u8))
+      if (field === 1 && wire === 2) root = value;
+    if (root === null) return null;
+    const meta = new Set(), comps = new Set();
+    let pkg = "", elements = 0;
+    const stack = [[root, 0]];
+    while (stack.length) {
+      const [raw, depth] = stack.pop();
+      if (depth > 64) return null;
+      if (++elements > 100000) return null;
+      let tag = "";
+      const attrs = {}, children = [];
+      for (const [field, wire, value] of protoFields(raw)) {
+        if (wire !== 2) continue;
+        if (field === 3) {
+          tag = dec.decode(value);
+        } else if (field === 4) {
+          let ns = "", name = "", val = "";
+          for (const [af, aw, av] of protoFields(value)) {
+            if (aw !== 2) continue;
+            if (af === 1) ns = dec.decode(av);
+            else if (af === 2) name = dec.decode(av);
+            else if (af === 3) val = dec.decode(av);
+          }
+          if (name && val && (!ns || isAndroidNs(ns)))
+            attrs[name] = val;
+        } else if (field === 5) {
+          children.push(value);
+        }
+      }
+      if (depth === 0) {
+        if (tag !== "manifest") return null;
+        pkg = attrs.package || pkg;
+      } else if (tag === "meta-data" && attrs.name) {
+        meta.add(attrs.name);
+      } else if (COMPONENT_TAGS.has(tag)) {
+        if (attrs.name) comps.add(attrs.name);
+        if (attrs.targetActivity) comps.add(attrs.targetActivity);
+      }
+      for (let i = children.length - 1; i >= 0; i--)
+        for (const [field, wire, value] of protoFields(children[i]))
+          if (field === 1 && wire === 2) stack.push([value, depth + 1]);
+    }
+    return { meta,
+             comps: new Set([...comps].map((c) => resolveClass(c, pkg))) };
+  } catch (e) {
+    return null;
+  }
+}
+
 function rawStrings(u8) {
   const out = new Set();
   const latin = new TextDecoder("latin1").decode(u8);
@@ -388,8 +487,19 @@ function manifestInfo(u8, warnings) {
       + "meta-key 可能漏报、组件类名不计证据。malformed manifest");
     return { meta: rawStrings(u8), comps: new Set() };
   }
+  // AAB 的 manifest 是 protobuf XmlNode。明文 XML 以 < 开头，
+  // 先分开再试 proto，和 Python 版一个顺序。
+  let head = 0;
+  while (head < u8.length
+         && [0xef, 0xbb, 0xbf, 0x20, 0x09, 0x0d, 0x0a].includes(u8[head]))
+    head++;
+  if (u8[head] !== 0x3c) {  // 不是 <
+    const proto = parseProtoManifest(u8);
+    if (proto) return proto;
+  }
   const text = new TextDecoder().decode(u8);
-  if (text.includes("<") && text.includes("manifest")) {
+  if (text.replace(/^[\ufeff \t\r\n]+/, "").startsWith("<")
+      && text.includes("manifest")) {
     // apktool 明文 XML：只抽 meta-data/组件标签的 name 属性
     const pkgM = text.match(/<manifest\b[^>]*\bpackage\s*=\s*["']([^"']*)["']/);
     const pkg = pkgM ? pkgM[1] : "";
@@ -406,8 +516,9 @@ function manifestInfo(u8, warnings) {
     }
     return { meta, comps };
   }
-  warnings.push("AndroidManifest.xml 无法解析（既不是 AXML 也不是明文 XML），"
-    + "退回字符串扫描，meta-key 可能漏报。unparseable manifest");
+  warnings.push("AndroidManifest.xml 无法解析（AXML/明文 XML/protobuf 都不是或已损坏），"
+    + "退回字符串扫描，meta-key 可能漏报、组件类名不计证据。"
+    + "unparseable manifest");
   return { meta: rawStrings(u8), comps: new Set() };
 }
 
@@ -526,31 +637,61 @@ function unknownIssueUrl(candidates) {
     + "&body=" + encodeURIComponent(unknownIssueBody(candidates));
 }
 
+// zip 条目分类，和 Python 版 _classify_entry 一致：APK 认根目录，
+// AAB 认每模块的 dex/manifest/lib；assets/root/BUNDLE-METADATA
+// 下的同名文件都不算证据。
+function classifyEntry(name, isAab) {
+  const parts = name.split("/");
+  const base = parts[parts.length - 1];
+  if (isAab) {
+    const module = parts[0];
+    if (module === "BUNDLE-METADATA" || module === "META-INF"
+        || parts.length < 3) return {};
+    if (parts.length === 3 && parts[1] === "dex"
+        && /^classes\d*\.dex$/.test(base))
+      return { kind: "dex", module };
+    if (parts.length === 3 && parts[1] === "manifest"
+        && base === "AndroidManifest.xml")
+      return { kind: "manifest", module };
+    if (parts.length === 4 && parts[1] === "lib"
+        && parts[2] in ABI_MACHINE && base.toLowerCase().endsWith(".so"))
+      return { kind: "so", abi: parts[2], module };
+    return {};
+  }
+  if (parts.length === 3 && parts[0] === "lib" && parts[1] in ABI_MACHINE
+      && base.toLowerCase().endsWith(".so"))
+    return { kind: "so", abi: parts[1] };
+  if (parts.length === 1 && /^classes\d*\.dex$/.test(base))
+    return { kind: "dex" };
+  if (name === "AndroidManifest.xml") return { kind: "manifest" };
+  return {};
+}
+
 async function scanApk(buf, sdks) {
   const warnings = [];
   let descriptors = [];
   const metaKeys = new Set(), components = new Set();
-  const soFiles = new Set();
+  const soFiles = new Set(), modules = new Set();
   let budget = 0, dexSeen = false, manifestSeen = false;
   const seen = new Set(), names = [];
   const entries = parseZip(buf);
   warnings.push(...(entries.warnings || []));
+  for (const entry of entries) names.push(entry.name);
+  // AAB 靠 BundleConfig.pb 认，不靠扩展名，和 Python 版一致
+  const isAab = names.includes("BundleConfig.pb");
   for (const entry of entries) {
-    names.push(entry.name);
+    const { kind, abi, module } = classifyEntry(entry.name, isAab);
     if (seen.has(entry.name)) {
-      if (entry.name === "AndroidManifest.xml"
-          || /^classes\d*\.dex$/.test(entry.name))
+      if (kind === "dex" || kind === "manifest")
         warnings.push("重复条目 " + entry.name + "，只扫第一份。");
       continue;
     }
     seen.add(entry.name);
-    const parts = entry.name.split("/");
-    const base = parts[parts.length - 1];
-    const isSo = parts.length === 3 && parts[0] === "lib"
-      && parts[1] in ABI_MACHINE && base.toLowerCase().endsWith(".so");
-    const isDex = parts.length === 1 && /^classes\d*\.dex$/.test(base);
-    const isManifest = entry.name === "AndroidManifest.xml";
-    if (!isSo && !isDex && !isManifest) continue;
+    if (!kind) continue;
+    if (module) modules.add(module);
+    const base = entry.name.split("/").pop();
+    const isSo = kind === "so", isDex = kind === "dex",
+          isManifest = kind === "manifest";
     if (isDex) dexSeen = true;
     if (isManifest) manifestSeen = true;
     // .so 只读头 64 字节，不受大小上限管；dex/manifest 流式解压
@@ -572,7 +713,7 @@ async function scanApk(buf, sdks) {
       continue;
     }
     if (isSo) {
-      if (isElf(data, parts[1])) soFiles.add(base);
+      if (isElf(data, abi)) soFiles.add(base);
       else warnings.push(entry.name
         + " 不是合法 ELF（空文件或伪造），不计为证据。");
     } else if (isDex) {
@@ -585,7 +726,7 @@ async function scanApk(buf, sdks) {
     } else {
       budget += data.length;
       if (!data.length)
-        warnings.push("AndroidManifest.xml 为空，meta-key/组件类名"
+        warnings.push(entry.name + " 为空，meta-key/组件类名"
           + "无法检测，结果可能不完整。empty manifest");
       const info = manifestInfo(data, warnings);
       for (const k of info.meta) metaKeys.add(k);
@@ -593,15 +734,23 @@ async function scanApk(buf, sdks) {
     }
   }
 
-  // 没 dex / 没 manifest / 拿 AAB 当 APK：以前静默「未检测到」
-  if (names.some((n) => n.startsWith("base/dex/")
-      || n.startsWith("base/manifest/") || n === "BundleConfig.pb"))
-    warnings.push("看起来是 AAB（base/dex、base/manifest 结构）不是 APK，"
-      + "根目录下没有可扫的 dex/manifest；请用 bundletool 生成的 "
-      + "universal APK 再扫。looks like an AAB, not an APK");
+  // 没 dex / 没 manifest 以前静默「未检测到」，缺啥喊啥
+  const featureModules = [...modules].filter((m) => m !== "base");
+  if (isAab && featureModules.length) {
+    const mods = [...modules].sort().join(", ");
+    warnings.push("AAB 含 " + modules.size + " 个模块（" + mods
+      + "），动态功能模块里的 SDK 已一并扫描，申报时别漏。"
+      + "aab modules scanned: " + mods);
+  }
+  if (!isAab && names.some((n) => n.startsWith("base/dex/")
+      || n.startsWith("base/manifest/")))
+    warnings.push("有 base/dex、base/manifest 结构但没有 BundleConfig.pb，"
+      + "不像完整的 AAB，模块路径下的 dex/manifest 未扫描；"
+      + "请确认文件没损坏，或用 bundletool 生成 universal APK 再扫。"
+      + "looks like an AAB but BundleConfig.pb is missing");
   if (!dexSeen)
     warnings.push("未找到 classes*.dex：包名指纹无法检测，结果可能不完整"
-      + "（无 dex 的 split 包/AAB/加固壳都会这样）。no dex found");
+      + "（无 dex 的 split 包/加固壳都会这样）。no dex found");
   if (!manifestSeen)
     warnings.push("未找到 AndroidManifest.xml：meta-key/组件类名无法检测，"
       + "结果可能不完整。no manifest found");
@@ -874,8 +1023,9 @@ function declarationTsv(matches) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { scanApk, dexDescriptors, axmlStrings, parseZip,
-                     parseAxml, manifestInfo, entryData,
+  module.exports = { scanApk, scanAab: scanApk, dexDescriptors,
+                     axmlStrings, parseZip, parseAxml, parseProtoManifest,
+                     classifyEntry, manifestInfo, entryData,
                      toDeclaration, declarationTsv, declarationRow,
                      unknownPrefixes, unknownIssueBody, unknownIssueUrl,
                      DECLARATION_HEADER };

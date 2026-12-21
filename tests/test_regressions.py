@@ -1,7 +1,7 @@
 """一串实测踩出来的 bug 的回归测试，省得以后改回去。
 
 未知前缀误报已知 SDK、Manifest 任意字符串凑 high、畸形 AXML
-整单失败、无 dex/AAB 静默、共用 key 滤真实共存、个推通用 key、
+整单失败、无 dex 静默、共用 key 滤真实共存、个推通用 key、
 -o 硬链接、Markdown 链接注入、浏览器 zip bomb/ZIP64/假 EOCD、性能。
 """
 
@@ -141,14 +141,15 @@ class TestMissingPieces(unittest.TestCase):
         self.assertTrue(any("未找到 AndroidManifest" in w for w in r.warnings))
         self.assertIn("umeng-analytics", {m.sdk["id"] for m in r.matches})
 
-    def test_aab_warns(self):
+    def test_bundle_like_without_config_warns(self):
+        # AAB 现在真扫了（见 test_aab.py）；但没 BundleConfig.pb
+        # 的 base/ 结构不认，免得 APK 里塞假模块证据
         r = self.scan_zip({
-            "BundleConfig.pb": b"\x00",
             "base/dex/classes.dex": build_dex(
                 ["Lcom/umeng/analytics/MobclickAgent;"]),
             "base/manifest/AndroidManifest.xml": build_axml(["JPUSH_APPKEY"]),
         })
-        self.assertTrue(any("AAB" in w for w in r.warnings))
+        self.assertTrue(any("BundleConfig.pb" in w for w in r.warnings))
         self.assertEqual(r.matches, [])
 
 
@@ -293,18 +294,19 @@ class TestBrowserZip(unittest.TestCase):
         self.assertTrue(any("畸形" in w for w in r["warnings"]), r["warnings"])
         self.assertIn("jpush", r["ids"])  # 退回字符串扫描，key 还在
 
-    def test_js_no_dex_aab_and_unknown_family(self):
+    def test_js_no_dex_bundle_like_and_unknown_family(self):
+        # 没 BundleConfig.pb 的 base/ 结构 JS 版也不认（真 AAB 见
+        # test_aab.py 的 JS parity）
         with TemporaryDirectory() as td:
             apk = Path(td) / "app.aab"
             with zipfile.ZipFile(apk, "w") as zf:
-                zf.writestr("BundleConfig.pb", b"\x00")
                 zf.writestr("base/dex/classes.dex", build_dex(
                     ["Lcom/amap/api/navi/Navi;", "Lcom/amap/api/track/Track;",
                      "Lcom/amap/api/maps2d/Map;"]))
                 zf.writestr("base/manifest/AndroidManifest.xml",
                             build_axml(["JPUSH_APPKEY"]))
             r = run_js(apk)
-        self.assertTrue(any("AAB" in w for w in r["warnings"]))
+        self.assertTrue(any("BundleConfig.pb" in w for w in r["warnings"]))
         self.assertTrue(any("未找到 classes" in w for w in r["warnings"]))
 
 
