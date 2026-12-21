@@ -1,0 +1,4 @@
+include README.md LICENSE CONTRIBUTING.md pyproject.toml
+recursive-include data *.json
+recursive-include cn_sdk_atlas/data *.json
+recursive-include tests *.py

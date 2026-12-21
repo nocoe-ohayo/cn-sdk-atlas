@@ -10,6 +10,18 @@ from tests.apkutil import build_axml, make_apk
 
 
 class TestCli(unittest.TestCase):
+    def test_version_flag(self):
+        # argparse 的 version action 是打印完直接 exit 0
+        with self.assertRaises(SystemExit) as cm:
+            main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+
+    def test_version_matches_pyproject(self):
+        # pyproject 和 __init__ 各写一份版本号，改一个忘另一个就翻车
+        text = (Path(__file__).parent.parent / "pyproject.toml").read_text()
+        m = re.search(r'^version = "([^"]+)"', text, re.M)
+        self.assertEqual(m.group(1), cn_sdk_atlas.__version__)
+
     def _apk(self, td, **kw):
         apk = Path(td) / "app.apk"
         make_apk(apk, **kw)

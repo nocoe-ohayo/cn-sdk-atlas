@@ -12,7 +12,7 @@ app 上架又被拒了。
 
 https://nocoe-ohayo.github.io/cn-sdk-atlas/
 
-![浏览器版扫一个示例 apk](assets/screenshot.png)
+![浏览器版扫一个示例 apk](https://raw.githubusercontent.com/nocoe-ohayo/cn-sdk-atlas/main/assets/screenshot.png)
 
 拖进去就行。结果能导出申报表，Markdown 下载，或者复制 TSV 粘到 Excel / 在线表格里。低置信度的候选单独放一区，不跟正式清单混。跟 CLI 用同一套规则、同一份数据，测试盯着两边别跑偏。
 
@@ -21,10 +21,18 @@ https://nocoe-ohayo.github.io/cn-sdk-atlas/
 没依赖。纯 python，3.10+ 就行。
 
 ```bash
+pip install cn-sdk-atlas
+cn-sdk-atlas scan your-app.apk
+cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
+cn-sdk-atlas --version
+```
+
+装不上（比如我还没传 PyPI，或者你那边 pypi 抽风）就 clone 下来直接跑，一样：
+
+```bash
 git clone https://github.com/nocoe-ohayo/cn-sdk-atlas
 cd cn-sdk-atlas
 python3 -m cn_sdk_atlas scan your-app.apk
-python3 -m cn_sdk_atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 ```
 
 扫出来长这样。真输出，拿一个塞了几个 SDK 的测试包跑的：
@@ -104,7 +112,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 ## 数据在哪
 
-[`data/sdks.json`](data/sdks.json)，现在 63 条。统计、推送、广告、地图定位、支付、IM、RTC、崩溃、加固，都有。一条长这样：
+[`data/sdks.json`](https://github.com/nocoe-ohayo/cn-sdk-atlas/blob/main/data/sdks.json)，现在 63 条。统计、推送、广告、地图定位、支付、IM、RTC、崩溃、加固，都有。一条长这样：
 
 ```json
 {
@@ -129,7 +137,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 ## 缺了哪个，或者指纹错了
 
-改 `data/sdks.json` 开 PR 就行。细节在 [CONTRIBUTING.md](CONTRIBUTING.md)，主要是数据集有 3 份要同步，还有指纹得给我个来源链接，不然我不敢合。
+改 `data/sdks.json` 开 PR 就行。细节在 [CONTRIBUTING.md](https://github.com/nocoe-ohayo/cn-sdk-atlas/blob/main/CONTRIBUTING.md)，主要是数据集有 3 份要同步，还有指纹得给我个来源链接，不然我不敢合。
 
 这就是个静态指纹匹配，不是合规审计，不保证过审。MIT，随便用。
 

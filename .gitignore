@@ -3,3 +3,4 @@ __pycache__/
 *.apk
 dist/
 *.egg-info/
+build/

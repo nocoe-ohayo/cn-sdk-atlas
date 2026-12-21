@@ -14,4 +14,20 @@ jobs:
           pip install .
           cd /tmp
           cn-sdk-atlas list | tail -1
+          cn-sdk-atlas --version
           python -c "from cn_sdk_atlas import load_dataset; assert len(load_dataset()) >= 40; print('bundled dataset ok')"
+      # wheel 里要是丢了 sdks.json，装完就是个空壳，之前真差点这样
+      - name: build wheel/sdist and check the dataset is inside
+        run: |
+          pip install build
+          python -m build
+          python - <<'EOF'
+          import glob, tarfile, zipfile
+          whl = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(whl).namelist()
+          assert "cn_sdk_atlas/data/sdks.json" in names, names
+          sdist = glob.glob("dist/*.tar.gz")[0]
+          names = tarfile.open(sdist).getnames()
+          assert any(n.endswith("cn_sdk_atlas/data/sdks.json") for n in names), names
+          print("wheel+sdist ok:", whl, sdist)
+          EOF

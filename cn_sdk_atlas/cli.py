@@ -16,6 +16,7 @@ import os
 import sys
 from pathlib import Path
 
+from . import __version__
 from .detector import (
     _esc, default_dataset_path, load_dataset, scan_apk_detailed,
     to_declaration, to_json, to_markdown,
@@ -30,6 +31,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Detect Chinese third-party SDKs inside an APK or AAB. "
         "检测 APK/AAB 里集成的国产第三方 SDK。",
     )
+    parser.add_argument("--version", action="version",
+                        version=f"cn-sdk-atlas {__version__}")
     # --data 放子命令前后都行，之前只能放前面，放错位置直接报错还不提示
     parser.add_argument("--data", help="path to sdks.json (default: bundled dataset)")
     sub = parser.add_subparsers(dest="cmd", required=True)
