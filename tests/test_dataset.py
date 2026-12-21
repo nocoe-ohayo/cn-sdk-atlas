@@ -8,7 +8,8 @@ DATA = json.loads((ROOT / "data" / "sdks.json").read_text(encoding="utf-8"))
 SDKS = DATA["sdks"]
 
 REQUIRED = {"id", "name_zh", "name_en", "vendor", "category",
-            "package_prefixes", "so_files", "meta_data_keys", "data_types"}
+            "package_prefixes", "so_files", "meta_data_keys", "data_types",
+            "purpose", "privacy_url"}
 
 
 class TestDataset(unittest.TestCase):
@@ -64,6 +65,14 @@ class TestDataset(unittest.TestCase):
         # com.kwai 太宽，会误伤 KOOM 等快手其他组件
         self.assertNotIn("com.kwai", by_id["kuaishou-ads"]["package_prefixes"])
 
+
+    def test_purpose_and_privacy_url(self):
+        # purpose 每条都要有（申报表必填栏）；privacy_url 可以空（没核实过
+        # 就别编），但填了必须是 https 链接
+        for s in SDKS:
+            self.assertTrue(s["purpose"].strip(), s["id"])
+            if s["privacy_url"]:
+                self.assertTrue(s["privacy_url"].startswith("https://"), s["id"])
 
     def test_packaged_copy_in_sync(self):
         # pip 安装带的是包内副本，两份不一致 = 装完用的数据和仓库里看的不一样

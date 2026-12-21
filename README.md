@@ -46,10 +46,17 @@ python3 -m cn_sdk_atlas scan your-app.apk
 其他用法：
 
 ```bash
+python3 -m cn_sdk_atlas scan app.apk --format declaration  # 工信部/商店申报清单（五栏表）
 python3 -m cn_sdk_atlas scan app.apk --format json   # 给程序吃的
 python3 -m cn_sdk_atlas scan app.apk -o report.md    # 写到文件
 python3 -m cn_sdk_atlas list                          # 数据集里都有啥
 ```
+
+`--format declaration` 直接吐申报表那五栏：SDK 名称 / 提供方 /
+使用目的 / 收集个人信息类型 / 隐私政策链接，贴进申报材料改改就能交。
+隐私政策链接只填了核实过的官方页（目前 31/56），没核实的标「待补充」，
+不会编一个假链接糊弄你——给错链接比不给更容易被商店打回。
+低置信候选（共用 meta-key 分不清的）单独一节，不混进正式清单。
 
 也可以当库用：
 
@@ -94,7 +101,9 @@ so you can judge for yourself.
   "package_prefixes": ["cn.jpush.android"],
   "so_files": ["libjpush.so"],
   "meta_data_keys": ["JPUSH_APPKEY", "JPUSH_CHANNEL"],
-  "data_types": ["device_id", "push_token", "network"]
+  "data_types": ["device_id", "push_token", "network"],
+  "purpose": "消息推送：向用户发送通知消息",
+  "privacy_url": "https://www.jiguang.cn/license/privacy"
 }
 ```
 

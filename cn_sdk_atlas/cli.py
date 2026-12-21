@@ -10,7 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .detector import load_dataset, scan_apk, to_json, to_markdown
+from .detector import load_dataset, scan_apk, to_declaration, to_json, to_markdown
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_scan = sub.add_parser("scan", help="scan an APK and print a Markdown table")
     p_scan.add_argument("apk", help="path to .apk file")
-    p_scan.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p_scan.add_argument("--format", choices=["markdown", "json", "declaration"], default="markdown")
     p_scan.add_argument("-o", "--output", help="write result to file instead of stdout")
     p_scan.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
@@ -57,7 +57,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: failed to read {apk}: {e}", file=sys.stderr)
         return 2
 
-    out = to_json(matches) if args.format == "json" else to_markdown(matches, apk.name)
+    out = {"json": to_json, "declaration": lambda m: to_declaration(m, apk.name)}.get(
+        args.format, lambda m: to_markdown(m, apk.name))(matches)
     if args.output:
         try:
             Path(args.output).write_text(out, encoding="utf-8")
