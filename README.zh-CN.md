@@ -66,6 +66,7 @@ python3 -m cn_sdk_atlas scan app.apk --format declaration  # 工信部/商店申
 python3 -m cn_sdk_atlas scan app.apk --format json   # 给程序吃的
 python3 -m cn_sdk_atlas scan app.apk -o report.md    # 写到文件（拒绝覆盖 APK/数据集本身）
 python3 -m cn_sdk_atlas scan app.apk --fail-on medium  # CI 门禁：检出 medium+ 退出码 1
+python3 -m cn_sdk_atlas scan app.apk --no-unknown     # 不输出未知包前缀候选
 python3 -m cn_sdk_atlas list                          # 数据集里都有啥
 ```
 
@@ -86,11 +87,11 @@ python3 -m cn_sdk_atlas list                          # 数据集里都有啥
 只有 `.so`/meta-key 证据（行里会标「请人工确认」，别和 high 行一样
 直接抄），低置信候选（共用 meta-key 分不清的）单独一节，不混进正式清单。
 
-隐私政策链接这块说实话：56 条里只有 9 条是明确覆盖该 SDK 的开发者
+隐私政策链接这块说实话：63 条里 33 条是明确覆盖该 SDK 的开发者
 平台政策页（友盟、个推、极光、高德那种逐个列 SDK 采集字段的页面，
-同厂商几条共用一页），22 条只是厂商通用隐私门户或公司级政策
-（比如 `privacy.qq.com` 根路径，11 条腾讯系 SDK 共用），
-剩下 25 条还没核实到、留空。每条数据带 `privacy_url_scope` 字段
+同厂商几条共用一页），27 条只是厂商通用隐私门户或公司级政策
+（比如 `privacy.qq.com` 根路径，12 条腾讯系 SDK 共用），
+剩下 3 条还没核实到官方页、留空（诸葛IO、梆梆加固、荣耀推送）。每条数据带 `privacy_url_scope` 字段
 （`sdk` / `portal` / `none`）标清是哪种；申报表里门户链接会标注
 「厂商隐私门户，非 SDK 专属页，请核对」，没核实的标「待补充」，
 不会拿门户根路径冒充专属页糊弄你——贴错链接比不给更容易被商店打回。
@@ -124,8 +125,13 @@ high 冒充包名实锤。同厂商共用 meta-key（友盟统计/推送共用
 `UMENG_APPKEY`、极光三兄弟共用 `JPUSH_APPKEY`、百度/高德地图定位
 共用 key）做了消歧：独有 key（如 `JPUSH_CHANNEL`）或包名实锤后，
 只靠共用 key 的兄弟滤掉；兄弟只有 .so 实锤时降为低置信候选，
-不进申报正式清单。dex 类名大面积混淆时会明确警告——21/56 个 SDK
+不进申报正式清单。dex 类名大面积混淆时会明确警告——26/63 个 SDK
 只有包名指纹，混淆后整片漏报，「未检测到」不等于没集成。
+
+dex 里成片出现（≥3 个类）但数据集里没有、也不是平台/通用库或混淆
+短名的包前缀，会列为「未知包前缀候选」，附一键打开预填 GitHub
+issue 的链接（`--no-unknown` 可关）。候选也可能是自有代码/开源库，
+确认是什么再申报或反馈。
 
 No decompilation: the scanner parses dex type tables (not raw strings),
 validates native library ELF headers, and reads manifest component
@@ -134,7 +140,7 @@ hit carries its evidence so you can judge for yourself.
 
 ## 数据集 / Dataset
 
-[`data/sdks.json`](data/sdks.json)，目前 56 个，覆盖统计、推送、广告、
+[`data/sdks.json`](data/sdks.json)，目前 63 个，覆盖统计、推送、广告、
 地图定位、支付、IM、RTC、崩溃、加固等类别。每条长这样：
 
 ```json
@@ -155,8 +161,8 @@ hit carries its evidence so you can judge for yourself.
 ```
 
 `privacy_url_scope` 三档：`sdk` 是明确覆盖该 SDK 的开发者平台政策页
-（9 条），`portal` 是厂商通用隐私门户/公司级政策、不是 SDK 专属页
-（22 条），`none` 是还没核实到、链接留空（25 条）。
+（33 条），`portal` 是厂商通用隐私门户/公司级政策、不是 SDK 专属页
+（27 条），`none` 是还没核实到、链接留空（3 条）。
 `vendor` 是确认过的公司全称（括号里是品牌名），没确认的保留品牌名，
 申报前请核对提供方主体。`purpose` / `data_types` 按各 SDK 公开功能
 逐条写的，是申报的起点不是结论——比如 IM/RTC 的聊天内容、音视频是
@@ -190,7 +196,7 @@ MIT
 ## nocoe 的 Android 安全工具箱
 
 - [MetaXray](https://github.com/nocoe-ohayo/metaxray) — 零上传图片元数据审计/清洗，浏览器本地跑，复查 100→0
-- **cn-sdk-atlas**（本仓库）— 国产 Android SDK 指纹库 + 检测 CLI，56 个 SDK
+- **cn-sdk-atlas**（本仓库）— 国产 Android SDK 指纹库 + 检测 CLI，63 个 SDK
 - [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — 零依赖 APK 安全扫描 CLI，30 条规则，SARIF 输出
 - [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 13 个 Agent Skills，让 AI 像 Android 安全研究员一样审计 APK
 - [VulnTriage MCP](https://github.com/nocoe-ohayo/vulntriage-mcp) — 确定性漏洞分级 MCP 工具：评分/CVSS/查重/Jira 草稿

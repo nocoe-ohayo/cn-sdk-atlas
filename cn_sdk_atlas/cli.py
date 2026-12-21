@@ -41,6 +41,9 @@ def main(argv: list[str] | None = None) -> int:
              "(CI gate; 检测到该置信度及以上的 SDK 时退出码 1)")
     p_scan.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
+    p_scan.add_argument("--no-unknown", action="store_true",
+                        help="hide unknown package-prefix candidates "
+                             "(不输出未知包前缀候选)")
 
     p_list = sub.add_parser("list", help="list all SDKs in the dataset")
     p_list.add_argument("--data", default=argparse.SUPPRESS,
@@ -80,13 +83,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: failed to read {apk}: {e}", file=sys.stderr)
         return 2
     matches, warnings = result.matches, result.warnings
+    unknown = [] if args.no_unknown else result.unknown_prefixes
     for w in warnings:
         print(f"warning: {_esc(w)}", file=sys.stderr)
 
     out = {
-        "json": lambda: to_json(matches, warnings),
-        "declaration": lambda: to_declaration(matches, apk.name, warnings),
-    }.get(args.format, lambda: to_markdown(matches, apk.name, warnings))()
+        "json": lambda: to_json(matches, warnings, unknown),
+        "declaration": lambda: to_declaration(matches, apk.name, warnings, unknown),
+    }.get(args.format, lambda: to_markdown(matches, apk.name, warnings, unknown))()
     if args.output:
         try:
             Path(args.output).write_text(out, encoding="utf-8")

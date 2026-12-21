@@ -174,8 +174,8 @@
         "com.bytedance.sdk.openadsdk",
         "com.bytedance.pangle"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://www.pangle.cn/privacy",
+      "privacy_url_scope": "sdk",
       "purpose": "广告投放（穿山甲）：展示信息流、激励视频等广告并统计广告效果",
       "so_files": [
         "libpanglearmor.so"
@@ -218,8 +218,8 @@
       "package_prefixes": [
         "com.kwad.sdk"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://u.kuaishou.com/home/help/detail/1337/1425",
+      "privacy_url_scope": "sdk",
       "purpose": "广告投放（快手广告联盟）：展示广告并统计广告效果",
       "so_files": [],
       "vendor": "北京快手科技有限公司（快手）"
@@ -257,8 +257,8 @@
       "package_prefixes": [
         "com.sigmob.sdk"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://doc.sigmob.com/sigmob/140/",
+      "privacy_url_scope": "sdk",
       "purpose": "广告投放（Sigmob）：展示广告并统计广告效果",
       "so_files": [],
       "vendor": "Sigmob"
@@ -276,8 +276,8 @@
       "package_prefixes": [
         "com.mbridge.msdk"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://www.mintegral.com/en/privacy",
+      "privacy_url_scope": "sdk",
       "purpose": "广告投放（Mintegral）：展示广告并统计广告效果",
       "so_files": [],
       "vendor": "汇量科技 (Mobvista)"
@@ -295,8 +295,8 @@
       "package_prefixes": [
         "com.anythink"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://help.toponad.net/cn/docs/1Mn1B7",
+      "privacy_url_scope": "sdk",
       "purpose": "广告聚合（TopOn）：聚合多家广告源、统一调度并优化广告投放",
       "so_files": [],
       "vendor": "TopOn"
@@ -314,8 +314,8 @@
       "package_prefixes": [
         "com.tradplus"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://docs.tradplusad.com/docs/operation/tpsdk_privacy/",
+      "privacy_url_scope": "sdk",
       "purpose": "广告聚合（TradPlus）：聚合多家广告源、统一调度并优化广告投放",
       "so_files": [],
       "vendor": "TradPlus"
@@ -334,8 +334,8 @@
       "package_prefixes": [
         "com.sensorsdata.analytics"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://docs.sensorsdata.com/sa/docs/tech_sdk_client_privacy_policy",
+      "privacy_url_scope": "sdk",
       "purpose": "统计分析（神策数据）：用户行为数据采集与分析",
       "so_files": [],
       "vendor": "神策数据"
@@ -357,8 +357,8 @@
       "package_prefixes": [
         "com.tendcloud.tenddata"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://www.talkingdata.com/sdkprivacy.jsp",
+      "privacy_url_scope": "sdk",
       "purpose": "统计分析（TalkingData）：用户行为与渠道数据分析",
       "so_files": [],
       "vendor": "TalkingData"
@@ -379,8 +379,8 @@
       "package_prefixes": [
         "com.growingio.android"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://accounts.growingio.com/privacy",
+      "privacy_url_scope": "sdk",
       "purpose": "统计分析（GrowingIO）：用户行为数据采集与增长分析",
       "so_files": [],
       "vendor": "GrowingIO"
@@ -543,8 +543,8 @@
         "com.alipay.sdk",
         "com.alipay.android.app"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://opendocs.alipay.com/open/54/01g6qm",
+      "privacy_url_scope": "sdk",
       "purpose": "支付（支付宝）：调用支付宝完成订单支付",
       "so_files": [],
       "vendor": "蚂蚁集团"
@@ -562,8 +562,8 @@
       "package_prefixes": [
         "com.unionpay"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://cn.unionpay.com/upowhtml/cn/templates/material/7885004da382485e8bde5a0ba000fdd3/1782209636800.pdf",
+      "privacy_url_scope": "sdk",
       "purpose": "支付（银联支付）：调用银联/云闪付完成订单支付",
       "so_files": [
         "libentryexpro.so"
@@ -733,8 +733,8 @@
         "com.hyphenate.chat",
         "com.hyphenate.easeui"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://www.easemob.com/protocol",
+      "privacy_url_scope": "sdk",
       "purpose": "即时通讯（环信 IM）：消息收发与会话管理，消息内容经 SDK 传输",
       "so_files": [
         "libhyphenate.so"
@@ -758,8 +758,8 @@
         "com.netease.nimlib",
         "com.netease.nim"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://netease.im/clauses?serviceType=3",
+      "privacy_url_scope": "sdk",
       "purpose": "即时通讯（网易云信）：消息收发与会话管理，消息内容经 SDK 传输",
       "so_files": [
         "libnim.so"
@@ -826,8 +826,8 @@
         "im.zego.zegoexpress",
         "im.zego.zegoavkit2"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://doc-zh.zego.im/policies-agreements/zego-sdk-privacy-policy",
+      "privacy_url_scope": "sdk",
       "purpose": "音视频通话（即构 RTC）：实时语音/视频通信，音视频流经 SDK 实时传输",
       "so_files": [
         "libZegoExpressEngine.so"
@@ -941,8 +941,8 @@
       "package_prefixes": [
         "com.vivo.push"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://dev.vivo.com.cn/documentCenter/doc/652",
+      "privacy_url_scope": "sdk",
       "purpose": "消息推送（vivo 推送通道）：在 vivo 设备上向用户发送通知消息",
       "so_files": [],
       "vendor": "维沃移动通信有限公司（vivo）"
@@ -960,8 +960,8 @@
       "package_prefixes": [
         "com.meizu.cloud.pushsdk"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://open.flyme.cn/docs?id=202",
+      "privacy_url_scope": "sdk",
       "purpose": "消息推送（魅族推送通道）：在魅族设备上向用户发送通知消息",
       "so_files": [],
       "vendor": "珠海市魅族科技有限公司（魅族）"
@@ -979,8 +979,8 @@
       "package_prefixes": [
         "com.alibaba.sdk.android.oss"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://terms.alicdn.com/legal-agreement/terms/privacy_policy_full/20240202100310511/20240202100310511.html",
+      "privacy_url_scope": "sdk",
       "purpose": "云存储（阿里云 OSS）：上传、下载与存储用户文件",
       "so_files": [],
       "vendor": "阿里云计算有限公司（阿里云）"
@@ -1040,8 +1040,8 @@
         "com.geetest.sdk",
         "com.geetest.captcha"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://www2.geetest.com/Private",
+      "privacy_url_scope": "sdk",
       "purpose": "人机验证（极验）：验证码校验，防止机器人恶意操作",
       "so_files": [],
       "vendor": "极验"
@@ -1060,8 +1060,8 @@
         "com.netease.nis",
         "com.netease.nis.wrapper"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://dun.163.com/clause/privacy",
+      "privacy_url_scope": "sdk",
       "purpose": "安全风控（网易易盾）：内容安全审核与反作弊风控",
       "so_files": [
         "libneguard.so"
@@ -1082,8 +1082,8 @@
       "package_prefixes": [
         "com.chuanglan.shanyan"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://doc.chuanglan.com/document/T98GE1KYCZDMJDHN",
+      "privacy_url_scope": "sdk",
       "purpose": "一键登录/号码认证（闪验）：免密登录与手机号验证",
       "so_files": [],
       "vendor": "创蓝"
@@ -1102,8 +1102,8 @@
         "com.iflytek.cloud",
         "com.iflytek.speech"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://www.xfyun.cn/doc/policy/privacy.html",
+      "privacy_url_scope": "sdk",
       "purpose": "语音识别/合成（科大讯飞）：语音输入转文字与语音播报",
       "so_files": [
         "libmsc.so"
@@ -1146,8 +1146,8 @@
         "com.stub.StubApp",
         "com.qihoo.util"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://jiagu.360.cn/#/global/help/322",
+      "privacy_url_scope": "sdk",
       "purpose": "应用加固（360加固）：保护应用不被逆向篡改",
       "so_files": [
         "libjiagu.so",
@@ -1212,11 +1212,154 @@
       "package_prefixes": [
         "com.mobile.auth.gatewayauth"
       ],
-      "privacy_url": "",
-      "privacy_url_scope": "none",
+      "privacy_url": "https://terms.aliyun.com/legal-agreement/terms/suit_bu1_ali_cloud/suit_bu1_ali_cloud202112211045_86198.html",
+      "privacy_url_scope": "sdk",
       "purpose": "一键登录/号码认证（阿里云号码认证）：免密登录与手机号验证",
       "so_files": [],
       "vendor": "阿里云计算有限公司（阿里云）"
+    },
+    {
+      "category": "social",
+      "data_types": [
+        "device_id",
+        "social_account",
+        "network"
+      ],
+      "id": "mob-sharesdk",
+      "meta_data_keys": [],
+      "name_en": "MobTech ShareSDK",
+      "name_zh": "MobTech ShareSDK",
+      "package_prefixes": [
+        "cn.sharesdk"
+      ],
+      "privacy_url": "https://www.mob.com/about/policy",
+      "privacy_url_scope": "portal",
+      "purpose": "第三方分享/登录（MobTech ShareSDK）：将内容分享到微信、QQ、微博等平台并提供第三方授权登录",
+      "so_files": [],
+      "vendor": "上海掌之淘信息技术有限公司（MobTech）"
+    },
+    {
+      "category": "social",
+      "data_types": [
+        "social_account",
+        "device_id"
+      ],
+      "id": "weibo-sdk",
+      "meta_data_keys": [],
+      "name_en": "Weibo Open Platform SDK",
+      "name_zh": "微博开放平台 SDK",
+      "package_prefixes": [
+        "com.sina.weibo.sdk"
+      ],
+      "privacy_url": "https://weibointl.api.weibo.cn/portal.php?ct=util&a=protocol&pid=move_weibocarelprivacy_1",
+      "privacy_url_scope": "portal",
+      "purpose": "第三方登录/分享（微博开放平台）：微博授权登录与内容分享",
+      "so_files": [],
+      "vendor": "北京微梦创科网络技术有限公司（微博）"
+    },
+    {
+      "category": "security",
+      "data_types": [
+        "device_id",
+        "behavior",
+        "network"
+      ],
+      "id": "shumei",
+      "meta_data_keys": [],
+      "name_en": "Shumei Device Fingerprint / Anti-Fraud",
+      "name_zh": "数美设备指纹/风控",
+      "package_prefixes": [
+        "com.ishumei"
+      ],
+      "privacy_url": "https://www.ishumei.com/legal/cn/privacy.html",
+      "privacy_url_scope": "portal",
+      "purpose": "安全风控（数美）：设备指纹与反欺诈风险识别，防止刷量、撞库等恶意行为",
+      "so_files": [],
+      "vendor": "北京数美时代科技有限公司（数美科技）"
+    },
+    {
+      "category": "device_id",
+      "data_types": [
+        "device_id"
+      ],
+      "id": "msa-oaid",
+      "meta_data_keys": [],
+      "name_en": "MSA OAID (miit_mdid)",
+      "name_zh": "移动安全联盟 OAID",
+      "package_prefixes": [
+        "com.bun.miitmdid",
+        "com.zui.opendeviceidlibrary"
+      ],
+      "privacy_url": "https://www.msa-alliance.cn/col.jsp?id=122",
+      "privacy_url_scope": "sdk",
+      "purpose": "设备标识（移动安全联盟 OAID）：获取匿名设备标识 OAID/VAID/AAID，用于统计与广告归因",
+      "so_files": [],
+      "vendor": "移动安全联盟（中国信息通信研究院）"
+    },
+    {
+      "category": "push",
+      "data_types": [
+        "device_id",
+        "push_token",
+        "network"
+      ],
+      "id": "tpns",
+      "meta_data_keys": [
+        "XG_V2_ACCESS_ID",
+        "XG_V2_ACCESS_KEY"
+      ],
+      "name_en": "Tencent Push Notification Service (TPNS)",
+      "name_zh": "腾讯移动推送 TPNS",
+      "package_prefixes": [
+        "com.tencent.android.tpush",
+        "com.tencent.tpns"
+      ],
+      "privacy_url": "https://privacy.qq.com/",
+      "privacy_url_scope": "portal",
+      "purpose": "消息推送（腾讯移动推送 TPNS）：向用户发送通知消息",
+      "so_files": [],
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）"
+    },
+    {
+      "category": "push",
+      "data_types": [
+        "device_id",
+        "push_token"
+      ],
+      "id": "honor-push",
+      "meta_data_keys": [
+        "com.hihonor.push.app_id"
+      ],
+      "name_en": "Honor Push",
+      "name_zh": "荣耀推送",
+      "package_prefixes": [
+        "com.hihonor.push"
+      ],
+      "privacy_url": "",
+      "privacy_url_scope": "none",
+      "purpose": "消息推送（荣耀推送通道）：在荣耀设备上向用户发送通知消息",
+      "so_files": [],
+      "vendor": "荣耀终端股份有限公司（荣耀）"
+    },
+    {
+      "category": "auth",
+      "data_types": [
+        "phone_number",
+        "device_id",
+        "network"
+      ],
+      "id": "mob-secverify",
+      "meta_data_keys": [],
+      "name_en": "MobTech SecVerify One-Key Login",
+      "name_zh": "MobTech 秒验一键登录",
+      "package_prefixes": [
+        "com.mob.secverify"
+      ],
+      "privacy_url": "https://www.mob.com/about/policy",
+      "privacy_url_scope": "portal",
+      "purpose": "一键登录/号码认证（MobTech 秒验）：免密登录与手机号验证",
+      "so_files": [],
+      "vendor": "上海掌之淘信息技术有限公司（MobTech）"
     }
   ],
   "updated": "2026-12-21",

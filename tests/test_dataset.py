@@ -104,6 +104,21 @@ class TestDataset(unittest.TestCase):
         for sid in ("agora", "zego", "tencent-trtc"):
             self.assertFalse({"audio", "video"} & set(by_id[sid]["data_types"]), sid)
 
+    def test_high_frequency_sdks_present(self):
+        # P1 补的高频缺失：ShareSDK/微博/数美/MSA OAID/TPNS/荣耀推送/秒验
+        by_id = {s["id"]: s for s in SDKS}
+        for sid in ("mob-sharesdk", "weibo-sdk", "shumei", "msa-oaid",
+                    "tpns", "honor-push", "mob-secverify"):
+            self.assertIn(sid, by_id)
+        self.assertIn("com.bun.miitmdid", by_id["msa-oaid"]["package_prefixes"])
+        self.assertIn("XG_V2_ACCESS_ID", by_id["tpns"]["meta_data_keys"])
+        # com.mob 太宽（Mob 全家桶共用），ShareSDK 只认 cn.sharesdk
+        self.assertNotIn("com.mob", by_id["mob-sharesdk"]["package_prefixes"])
+        # 没核到官方隐私页的保持 none，不许编 URL 充数
+        none_ids = {s["id"] for s in SDKS if s["privacy_url_scope"] == "none"}
+        self.assertEqual(none_ids,
+                         {"zhugeio", "bangbang-hardening", "honor-push"})
+
     def test_packaged_copy_in_sync(self):
         # pip 安装带的是包内副本，两份不一致 = 装完用的数据和仓库里看的不一样
         packaged = (ROOT / "cn_sdk_atlas" / "data" / "sdks.json").read_text(encoding="utf-8")

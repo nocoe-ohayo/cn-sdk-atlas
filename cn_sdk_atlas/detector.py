@@ -28,6 +28,7 @@ import json
 import re
 import struct
 import zipfile
+from urllib.parse import quote
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -60,6 +61,23 @@ GENERIC_SO = {
 # 名字太泛的 meta-key：个推的 PUSH_APPID 这种，谁家推送都可能叫这名。
 # 单独命中一个不算数（降 low 候选），几个一起出现才像真集成了。
 GENERIC_META_KEYS = {"PUSH_APPID", "PUSH_APPKEY", "PUSH_APPSECRET"}
+
+# 未知前缀发现时排除的平台/通用开源库前缀：这些谁都可能带，
+# 报出来只会淹没真正的国产 SDK 候选。清单是启发式，漏排的
+# 通用库会以候选形式出现，靠人工确认过滤（见 _unknown_prefixes）。
+GENERIC_PREFIXES = (
+    "java.", "javax.", "kotlin.", "kotlinx.", "android.", "androidx.",
+    "dalvik.", "sun.", "jdk.", "com.sun.", "com.android.", "com.google.",
+    "org.json", "org.w3c.", "org.xml", "org.jetbrains", "org.intellij",
+    "okhttp3", "okio", "retrofit2", "com.squareup", "io.reactivex",
+    "org.reactivestreams", "com.bumptech.glide", "org.greenrobot",
+    "io.netty", "org.bouncycastle", "com.fasterxml", "io.grpc",
+    "org.slf4j", "org.apache.commons", "org.apache.http", "io.ktor",
+    "org.koin", "com.airbnb.lottie",
+)
+
+# 一键 issue 反馈指向的仓库（和 README 里的仓库一致）
+ISSUE_REPO = "nocoe-ohayo/cn-sdk-atlas"
 
 # lib/<abi>/ 只认这几个 abi 目录，assets/lib/... 之类塞的假 .so 不算。
 _ABI_MACHINE = {  # abi -> ELF e_machine
@@ -129,6 +147,9 @@ class Match:
 class ScanResult:
     matches: list[Match]
     warnings: list[str] = field(default_factory=list)
+    # 数据集里没有、但 dex 里成片出现的包前缀候选（可能是没收录的
+    # SDK，也可能是自有代码/开源库），见 _unknown_prefixes。
+    unknown_prefixes: list[dict] = field(default_factory=list)
 
 
 class MatchList(list):
@@ -139,9 +160,10 @@ class MatchList(list):
     scan_apk_detailed。
     """
 
-    def __init__(self, matches, warnings):
+    def __init__(self, matches, warnings, unknown_prefixes=None):
         super().__init__(matches)
         self.warnings = warnings
+        self.unknown_prefixes = unknown_prefixes or []
 
 
 _REQUIRED_FIELDS = {
@@ -371,6 +393,81 @@ def _is_elf(blob: bytes, abi: str) -> bool:
     return machine == _ABI_MACHINE.get(abi, machine)
 
 
+def _unknown_prefixes(descriptors: list[str], sdks: list[dict]) -> list[dict]:
+    """发现数据集未收录的包前缀候选。
+
+    dex 类型表里成片出现（>=3 个类）、不属于已知 SDK 前缀、也不是
+    平台/通用开源库（GENERIC_PREFIXES）、包名段不像混淆短名的，
+    按前三段包名分组报为候选。启发式而已：App 自有代码和没排掉
+    的开源库也会混进来，所以只叫「候选」，要人工确认它到底是
+    哪个 SDK（或不是 SDK）再反馈/申报。按类数降序，最多 20 个。
+    """
+    known = [p for sdk in sdks for p in sdk.get("package_prefixes", [])]
+    groups: dict[str, set[str]] = {}
+    for d in descriptors:
+        parts = d.split("/")
+        if len(parts) < 3:
+            continue  # 包名至少两段（com.vendor.Class）
+        pkg = parts[:-1]
+        group = ".".join(pkg[:3])
+        segs = group.split(".")
+        # 混淆包名段是 a/b/c1 这种短名；首段 cn/com 本来就短，不算
+        if any(re.fullmatch(r"[a-z]{1,2}\d*", seg) for seg in segs[1:]):
+            continue
+        if any(group == g or group.startswith(g + ".") if not g.endswith(".")
+               else group.startswith(g) for g in GENERIC_PREFIXES):
+            continue
+        if any(group == k or group.startswith(k + ".") for k in known):
+            continue
+        # 两段组（如 com.tencent）是已知 SDK 的父包，类直接挂在
+        # 父包下说明不了是新 SDK，跳过；三段未知组才报。
+        if len(segs) < 3 and any(k.startswith(group + ".") for k in known):
+            continue
+        groups.setdefault(group, set()).add(d.replace("/", "."))
+    out = [{"prefix": g, "class_count": len(classes),
+            "sample_classes": sorted(classes)[:3]}
+           for g, classes in groups.items() if len(classes) >= 3]
+    out.sort(key=lambda c: (-c["class_count"], c["prefix"]))
+    return out[:20]
+
+
+def unknown_issue_body(candidates: list[dict]) -> str:
+    """未知前缀反馈 issue 的正文模板（预填候选，人工补 SDK 信息）。"""
+    lines = [
+        "扫描 APK 时发现以下包前缀不在 cn-sdk-atlas 数据集里，",
+        "疑似未收录的第三方 SDK（也可能是自有代码/开源库，请先确认）：",
+        "",
+        "| 包前缀 | 类数 | 样例类 |",
+        "|---|---|---|",
+    ]
+    for c in candidates:
+        lines.append("| {} | {} | {} |".format(
+            _esc(c["prefix"]), c["class_count"],
+            _esc(", ".join(c.get("sample_classes", [])))))
+    lines += [
+        "",
+        "请补充（知道多少填多少，不要贴 APK 文件或个人信息）：",
+        "- SDK 名称 / 厂商：",
+        "- 官方集成文档链接（证明包名前缀出处）：",
+        "- 官方隐私政策链接：",
+        "- .so 文件名 / Manifest meta-data key（如有）：",
+        "- 收集的个人信息类型 / 使用目的：",
+    ]
+    return "\n".join(lines)
+
+
+def unknown_issue_url(candidates: list[dict]) -> str:
+    """一键打开预填好的 GitHub issue（标题+正文 URL 编码）。"""
+    if not candidates:
+        return ""
+    title = "[dataset] 未知 SDK 包前缀候选：{}".format(candidates[0]["prefix"])
+    if len(candidates) > 1:
+        title += " 等 {} 个".format(len(candidates))
+    return ("https://github.com/{}/issues/new?title={}&body={}".format(
+        ISSUE_REPO, quote(title, safe=""),
+        quote(unknown_issue_body(candidates), safe="")))
+
+
 def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
     warnings: list[str] = []
     descriptors: list[str] = []
@@ -525,29 +622,33 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
                 f"(ambiguous, also matches {', '.join(others)})")
 
     # ---- 混淆警告 ----
-    # 21/56 个 SDK 只有包名指纹，R8 混淆后整片漏报且以前一声不吭，
+    # 一批 SDK 只有包名指纹，R8 混淆后整片漏报且以前一声不吭，
     # 用户拿着「未检测到」去申报。类名大面积变短就是混淆的信号。
+    # 数字现算，别写死（数据集扩了写死就撒谎）。
+    pkg_only = sum(1 for s in sdks if s.get("package_prefixes")
+                   and not s.get("so_files") and not s.get("meta_data_keys"))
     if len(descriptors) >= 20:
         short = sum(1 for d in descriptors
                     if re.fullmatch(r"[a-z]{1,2}(\$.*)?", d.rsplit("/", 1)[-1]))
         if short / len(descriptors) > 0.5:
             warnings.append(
                 "dex 类名大面积混淆（短类名占比过半）：只有包名指纹的 SDK"
-                "（数据集里 21/56 个）可能整片漏报，申报前请结合项目依赖核对。"
+                f"（数据集里 {pkg_only}/{len(sdks)} 个）可能整片漏报，申报前请结合项目依赖核对。"
                 "obfuscated dex: package-only SDKs may be missed")
     if not any(e.startswith("package:") for m in matches for e in m.evidence) \
             and descriptors:
         warnings.append(
             "未见任何包名命中：若 APK 已混淆/加固，只有包名指纹的 SDK"
-            "（21/56 个）无法检测，结果可能不完整。")
+            f"（{pkg_only}/{len(sdks)} 个）无法检测，结果可能不完整。")
 
     matches.sort(key=lambda m: (m.sdk["category"], m.sdk["id"]))
-    return ScanResult(matches=matches, warnings=warnings)
+    return ScanResult(matches=matches, warnings=warnings,
+                      unknown_prefixes=_unknown_prefixes(descriptors, sdks))
 
 
 def scan_apk(apk_path: str | Path, sdks: list[dict]) -> MatchList:
     result = scan_apk_detailed(apk_path, sdks)
-    return MatchList(result.matches, result.warnings)
+    return MatchList(result.matches, result.warnings, result.unknown_prefixes)
 
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
@@ -565,8 +666,33 @@ def _warnings_of(matches, warnings) -> list[str]:
     return list(getattr(matches, "warnings", []) or [])
 
 
+def _unknown_of(matches, unknown) -> list[dict]:
+    if unknown is not None:
+        return list(unknown)
+    return list(getattr(matches, "unknown_prefixes", []) or [])
+
+
+def _unknown_section(candidates: list[dict]) -> list[str]:
+    """未知前缀候选一节：Markdown/申报表共用，JS 版逐行一致。"""
+    if not candidates:
+        return []
+    lines = ["", "### 未知包前缀候选（数据集未收录，勿直接申报）", "",
+             "以下包前缀在 dex 里成片出现但不在数据集里，可能是未收录的"
+             "第三方 SDK，也可能是自有代码/开源库，请人工确认：", "",
+             "| 包前缀 | 类数 | 样例类 |", "|---|---|---|"]
+    for c in candidates:
+        lines.append("| {} | {} | {} |".format(
+            _esc(c["prefix"]), c["class_count"],
+            _esc(", ".join(c.get("sample_classes", [])))))
+    lines += ["",
+              "确认是第三方 SDK 后，点这里一键反馈（已预填候选信息）："
+              + unknown_issue_url(candidates), ""]
+    return lines
+
+
 def to_markdown(matches: list[Match], apk_name: str = "",
-                warnings: list[str] | None = None) -> str:
+                warnings: list[str] | None = None,
+                unknown: list[dict] | None = None) -> str:
     lines: list[str] = []
     title = f"SDK scan: {_esc(apk_name)}" if apk_name else "SDK scan"
     lines.append(f"## {title}")
@@ -575,7 +701,7 @@ def to_markdown(matches: list[Match], apk_name: str = "",
         lines.append("No known Chinese SDKs detected. / 未检测到已知国产 SDK。")
         lines.append("")
         lines.append(
-            "> 注意：21/56 个 SDK 只有包名指纹，APK 若已混淆/加固会整片"
+            "> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
             "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
     else:
         lines.append(f"Detected {len(matches)} SDK(s). / 共检测到 {len(matches)} 个 SDK。")
@@ -616,11 +742,13 @@ def to_markdown(matches: list[Match], apk_name: str = "",
             )
     for w in _warnings_of(matches, warnings):
         lines.append(f"> ⚠️ {_esc(w)}")
+    lines.extend(_unknown_section(_unknown_of(matches, unknown)))
     lines.append("")
     return "\n".join(lines)
 
 
-def to_json(matches: list[Match], warnings: list[str] | None = None) -> str:
+def to_json(matches: list[Match], warnings: list[str] | None = None,
+            unknown: list[dict] | None = None) -> str:
     payload = [
         {
             "id": m.sdk["id"],
@@ -639,11 +767,15 @@ def to_json(matches: list[Match], warnings: list[str] | None = None) -> str:
         for m in matches
     ]
     warns = _warnings_of(matches, warnings)
-    if warns:
-        # 有警告时包一层，别让调用方把不完整结果当完整清单；
-        # 没警告保持原来的裸数组，老脚本不用改。
-        return json.dumps({"matches": payload, "warnings": warns},
-                          ensure_ascii=False, indent=2)
+    cands = _unknown_of(matches, unknown)
+    if warns or cands:
+        # 有警告/未知候选时包一层，别让调用方把不完整结果当完整清单；
+        # 都没有保持原来的裸数组，老脚本不用改。
+        out = {"matches": payload, "warnings": warns}
+        if cands:
+            out["unknown_prefixes"] = cands
+            out["unknown_issue_url"] = unknown_issue_url(cands)
+        return json.dumps(out, ensure_ascii=False, indent=2)
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
@@ -698,7 +830,8 @@ def _privacy_cell(sdk: dict) -> str:
 
 
 def to_declaration(matches: list[Match], apk_name: str = "",
-                   warnings: list[str] | None = None) -> str:
+                   warnings: list[str] | None = None,
+                   unknown: list[dict] | None = None) -> str:
     """生成工信部/应用商店隐私申报用的第三方 SDK 清单（Markdown 表格）。
 
     申报表通用五栏：SDK 名称 / 提供方 / 使用目的 / 收集个人信息类型 /
@@ -715,7 +848,7 @@ def to_declaration(matches: list[Match], apk_name: str = "",
     if not confirmed:
         lines.append("未检测到可确认的第三方 SDK。")
         lines.append("")
-        lines.append("> 注意：21/56 个 SDK 只有包名指纹，APK 若已混淆/加固会整片"
+        lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
                      "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
         lines.append("")
     else:
@@ -751,6 +884,7 @@ def to_declaration(matches: list[Match], apk_name: str = "",
                      "申报前请换成该 SDK 官方政策页链接。")
     for w in _warnings_of(matches, warnings):
         lines.append(f"> ⚠️ {_esc(w)}")
+    lines.extend(_unknown_section(_unknown_of(matches, unknown)))
     lines.append("> 本清单由指纹匹配自动生成，申报前请逐项人工核对 SDK 名称、"
                  "使用目的与隐私政策链接，并按实际集成版本调整。")
     lines.append("")

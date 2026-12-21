@@ -42,8 +42,8 @@ class TestDeclaration(unittest.TestCase):
         self.assertIn("https://privacy.qq.com/（厂商隐私门户，非 SDK 专属页，请核对）", out)
 
     def test_missing_privacy_url_marked_not_faked(self):
-        # pangle 的 privacy_url 没核实过，留空；导出必须标待补充而不是编一个
-        out = to_declaration([_match("pangle", ["package:com.bytedance.sdk.openadsdk"])])
+        # zhugeio 的 privacy_url 没核实到官方页，留空；导出必须标待补充而不是编一个
+        out = to_declaration([_match("zhugeio", ["package:com.zhuge.analysis"])])
         self.assertIn("待补充（请填官方隐私政策链接）", out)
 
     def test_low_confidence_candidates_separate(self):

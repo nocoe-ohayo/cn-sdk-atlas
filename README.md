@@ -65,6 +65,7 @@ python3 -m cn_sdk_atlas scan app.apk --format declaration  # MIIT/app-store decl
 python3 -m cn_sdk_atlas scan app.apk --format json   # for programs to consume
 python3 -m cn_sdk_atlas scan app.apk -o report.md    # write to a file (refuses to overwrite the APK/dataset itself)
 python3 -m cn_sdk_atlas scan app.apk --fail-on medium  # CI gate: exit code 1 if medium+ is detected
+python3 -m cn_sdk_atlas scan app.apk --no-unknown     # hide unknown-prefix candidates
 python3 -m cn_sdk_atlas list                          # what's in the dataset
 ```
 
@@ -92,13 +93,13 @@ way you would a high row), and low-confidence candidates (ones that
 can't be told apart because of a shared meta-key) get their own
 section instead of being mixed into the official list.
 
-Being honest about the privacy policy links: of the 56 entries, only
-9 point to a developer-platform policy page that explicitly covers
+Being honest about the privacy policy links: of the 63 entries,
+33 point to a developer-platform policy page that explicitly covers
 that SDK (the kind of page Umeng, Getui, Jiguang and AMap have, listing
 the fields each SDK collects; several entries from the same vendor
-share one page), 22 point only to a vendor's general privacy portal or
+share one page), 27 point only to a vendor's general privacy portal or
 a company-level policy (for example the `privacy.qq.com` root path,
-shared by 11 Tencent-family SDKs), and the remaining 25 haven't been
+shared by 12 Tencent-family SDKs), and the remaining 3 haven't been
 verified yet and are left blank. Every entry carries a
 `privacy_url_scope` field (`sdk` / `portal` / `none`) saying which
 kind it is; in the declaration table, portal links are marked "vendor
@@ -149,13 +150,20 @@ package-name hit confirms one sibling, siblings supported only by the
 shared key are filtered out; if a sibling has only a .so hit, it's
 demoted to a low-confidence candidate and kept out of the official
 declaration list. When dex class names are heavily obfuscated, you get
-an explicit warning — 21 of the 56 SDKs have package-name fingerprints
+an explicit warning — 26 of the 63 SDKs have package-name fingerprints
 only, so obfuscation makes whole swaths of them undetectable, and "not
 detected" does not mean "not integrated".
 
+Package prefixes that show up in force in the dex (3+ classes) but
+aren't in the dataset — and aren't platform/common-library or
+obfuscated names — are reported as unknown-prefix candidates, with a
+one-click link that opens a prefilled GitHub issue. Candidates can
+also be your own code or an open-source library, so confirm what
+they are before filing or reporting them.
+
 ## Dataset
 
-[`data/sdks.json`](data/sdks.json) — currently 56 entries, covering
+[`data/sdks.json`](data/sdks.json) — currently 63 entries, covering
 analytics, push, ads, maps/location, payments, IM, RTC, crash
 reporting, app hardening and more. Each entry looks like this (the
 `name_zh`, `vendor` and `purpose` values are in Chinese in the actual
@@ -220,7 +228,7 @@ MIT
 ## nocoe's Android security toolbox
 
 - [MetaXray](https://github.com/nocoe-ohayo/metaxray) — zero-upload image metadata audit/cleaning, runs locally in your browser, recheck 100→0
-- **cn-sdk-atlas** (this repo) — Chinese Android SDK fingerprint dataset + detection CLI, 56 SDKs
+- **cn-sdk-atlas** (this repo) — Chinese Android SDK fingerprint dataset + detection CLI, 63 SDKs
 - [APKHawk](https://github.com/nocoe-ohayo/apkhawk) — zero-dependency APK security scanning CLI, 30 rules, SARIF output
 - [android-vuln-hunter-skills](https://github.com/nocoe-ohayo/android-vuln-hunter-skills) — 13 Agent Skills that let an AI audit APKs like an Android security researcher
 - [VulnTriage MCP](https://github.com/nocoe-ohayo/vulntriage-mcp) — deterministic vulnerability triage MCP tools: scoring / CVSS / deduplication / Jira drafts

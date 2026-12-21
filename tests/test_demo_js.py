@@ -19,6 +19,7 @@ const buf = fs.readFileSync(process.argv[2]);
 scanApk(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), sdks)
   .then(r => console.log(JSON.stringify({
     ids: r.matches.map(m => m.sdk.id),
+    unknown: r.unknownPrefixes,
     conf: Object.fromEntries(r.matches.map(m => [m.sdk.id, m.confidence])),
     warnings: r.warnings,
   })))
@@ -50,6 +51,19 @@ class TestDemoJs(unittest.TestCase):
         self.assertNotIn("umeng-push", r["ids"])       # 共用 key 影子滤掉
         self.assertEqual(r["conf"]["baidu-map"], "high")       # so+meta
         self.assertEqual(r["conf"]["baidu-location"], "low")   # 共用 key 候选
+        self.assertEqual(r["unknown"], [])  # 已知/平台前缀不报候选
+
+    def test_js_unknown_prefixes(self):
+        # 未知前缀发现 JS/Python 同规则：成片未知包报候选，
+        # 已知 SDK、androidx、混淆短名不报
+        r = self.run_js(descriptors=[
+            "Lcom/acme/tracker/Tracker;", "Lcom/acme/tracker/Config;",
+            "Lcom/acme/tracker/internal/Queue;",
+            "Landroidx/core/app/A;", "Landroidx/core/app/B;",
+            "Landroidx/core/app/C;", "La/b/C;", "La/b/D;", "La/b/E;"])
+        self.assertEqual([c["prefix"] for c in r["unknown"]],
+                         ["com.acme.tracker"])
+        self.assertEqual(r["unknown"][0]["class_count"], 3)
 
     def test_js_string_constant_not_evidence(self):
         r = self.run_js(
@@ -63,13 +77,13 @@ class TestDemoJs(unittest.TestCase):
         cases = [
             ("jpush", ["package:cn.jpush.android", "meta:JPUSH_APPKEY"]),
             ("bugly", ["so:libBugly.so"]),                     # medium + 门户链接
-            ("pangle", ["package:com.bytedance.sdk.openadsdk"]),  # 无链接待补充
+            ("zhugeio", ["package:com.zhuge.analysis"]),  # 无链接待补充
             ("janalytics", ["meta:JPUSH_APPKEY",
                             "meta-shared:JPUSH_APPKEY (ambiguous, also matches jpush)"]),
         ]
         script = """
 const fs = require("fs");
-const { toDeclaration, declarationTsv } = require(process.argv[1]);
+const { toDeclaration, declarationTsv, unknownIssueUrl } = require(process.argv[1]);
 const sdks = JSON.parse(fs.readFileSync(process.argv[2], "utf8")).sdks;
 const byId = Object.fromEntries(sdks.map(s => [s.id, s]));
 const cases = JSON.parse(process.argv[3]);
@@ -78,8 +92,11 @@ const fake = [{ sdk: { name_zh: "=2+2", vendor: "v\\tx", purpose: "p\\nq",
                        data_types: ["device_id"], privacy_url: "",
                        privacy_url_scope: "none", category: "ads" },
                 evidence: ["package:com.example"] }];
+const unknown = [{ prefix: "com.acme.tracker", class_count: 3,
+                   sample_classes: ["com.acme.tracker.Tracker"] }];
 console.log(JSON.stringify({
-  md: toDeclaration(matches, "app.apk", ["测试警告 |x|"]),
+  md: toDeclaration(matches, "app.apk", ["测试警告 |x|"], unknown),
+  issueUrl: unknownIssueUrl(unknown),
   tsv: declarationTsv(matches),
   tsvFake: declarationTsv(fake),
 }));
@@ -92,10 +109,15 @@ console.log(JSON.stringify({
         r = json.loads(out.stdout)
 
         sdks = {s["id"]: s for s in load_dataset()}
+        unknown = [{"prefix": "com.acme.tracker", "class_count": 3,
+                    "sample_classes": ["com.acme.tracker.Tracker"]}]
         expected = to_declaration(
             [Match(sdk=sdks[i], evidence=ev) for i, ev in cases],
-            "app.apk", ["测试警告 |x|"])
+            "app.apk", ["测试警告 |x|"], unknown)
         self.assertEqual(r["md"], expected)
+        self.assertIn("未知包前缀候选", r["md"])
+        self.assertIn("github.com/nocoe-ohayo/cn-sdk-atlas/issues/new",
+                      r["issueUrl"])
 
         # TSV：六栏表头、正式清单在前、低置信隔离在后
         main, _, tail = r["tsv"].partition("待人工确认（低置信候选，勿直接申报）")

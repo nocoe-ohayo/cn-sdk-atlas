@@ -13,6 +13,18 @@ const GENERIC_SO = new Set([
   "libnativeloader.so", "liblbs.so",
 ]);
 const GENERIC_META = new Set(["PUSH_APPID", "PUSH_APPKEY", "PUSH_APPSECRET"]);
+// 未知前缀发现排除的平台/通用开源库前缀，和 Python 版 GENERIC_PREFIXES 一致
+const GENERIC_PREFIXES = [
+  "java.", "javax.", "kotlin.", "kotlinx.", "android.", "androidx.",
+  "dalvik.", "sun.", "jdk.", "com.sun.", "com.android.", "com.google.",
+  "org.json", "org.w3c.", "org.xml", "org.jetbrains", "org.intellij",
+  "okhttp3", "okio", "retrofit2", "com.squareup", "io.reactivex",
+  "org.reactivestreams", "com.bumptech.glide", "org.greenrobot",
+  "io.netty", "org.bouncycastle", "com.fasterxml", "io.grpc",
+  "org.slf4j", "org.apache.commons", "org.apache.http", "io.ktor",
+  "org.koin", "com.airbnb.lottie",
+];
+const ISSUE_REPO = "nocoe-ohayo/cn-sdk-atlas";
 const ABI_MACHINE = {
   "arm64-v8a": 183, "armeabi-v7a": 40, "armeabi": 40,
   "x86": 3, "x86_64": 62, "mips": 8, "mips64": 8,
@@ -207,6 +219,68 @@ function confidenceLabel(evidence) {
   return "medium（仅 .so/meta-key 命中，请人工确认）";
 }
 
+// 未知包前缀候选：规则和 Python 版 _unknown_prefixes 一致。
+// dex 里成片出现（>=3 类）、非已知 SDK、非平台/通用库、包名段
+// 不像混淆短名的，按前三段分组；自有代码也会混进来，只是候选。
+function unknownPrefixes(descriptors, sdks) {
+  const known = sdks.flatMap((s) => s.package_prefixes || []);
+  const groups = new Map();
+  for (const d of descriptors) {
+    const parts = d.split("/");
+    if (parts.length < 3) continue;
+    const group = parts.slice(0, -1).slice(0, 3).join(".");
+    const segs = group.split(".");
+    if (segs.slice(1).some((seg) => /^[a-z]{1,2}\d*$/.test(seg))) continue;
+    if (GENERIC_PREFIXES.some((g) => g.endsWith(".")
+        ? group.startsWith(g) : group === g || group.startsWith(g + ".")))
+      continue;
+    if (known.some((k) => group === k || group.startsWith(k + "."))) continue;
+    if (segs.length < 3 && known.some((k) => k.startsWith(group + ".")))
+      continue;
+    if (!groups.has(group)) groups.set(group, new Set());
+    groups.get(group).add(d.replace(/\//g, "."));
+  }
+  return [...groups.entries()]
+    .filter(([, classes]) => classes.size >= 3)
+    .map(([prefix, classes]) => ({
+      prefix, class_count: classes.size,
+      sample_classes: [...classes].sort().slice(0, 3),
+    }))
+    .sort((a, b) => b.class_count - a.class_count
+      || a.prefix.localeCompare(b.prefix))
+    .slice(0, 20);
+}
+
+function unknownIssueBody(candidates) {
+  const lines = [
+    "扫描 APK 时发现以下包前缀不在 cn-sdk-atlas 数据集里，",
+    "疑似未收录的第三方 SDK（也可能是自有代码/开源库，请先确认）：",
+    "",
+    "| 包前缀 | 类数 | 样例类 |",
+    "|---|---|---|",
+  ];
+  for (const c of candidates)
+    lines.push("| " + escCell(c.prefix) + " | " + c.class_count + " | "
+      + escCell((c.sample_classes || []).join(", ")) + " |");
+  lines.push("",
+    "请补充（知道多少填多少，不要贴 APK 文件或个人信息）：",
+    "- SDK 名称 / 厂商：",
+    "- 官方集成文档链接（证明包名前缀出处）：",
+    "- 官方隐私政策链接：",
+    "- .so 文件名 / Manifest meta-data key（如有）：",
+    "- 收集的个人信息类型 / 使用目的：");
+  return lines.join("\n");
+}
+
+function unknownIssueUrl(candidates) {
+  if (!candidates || !candidates.length) return "";
+  let title = "[dataset] 未知 SDK 包前缀候选：" + candidates[0].prefix;
+  if (candidates.length > 1) title += " 等 " + candidates.length + " 个";
+  return "https://github.com/" + ISSUE_REPO + "/issues/new?title="
+    + encodeURIComponent(title)
+    + "&body=" + encodeURIComponent(unknownIssueBody(candidates));
+}
+
 async function scanApk(buf, sdks) {
   const warnings = [];
   let descriptors = [];
@@ -329,12 +403,20 @@ async function scanApk(buf, sdks) {
   if (descriptors.length >= 20) {
     const short = descriptors.filter((d) =>
       /^[a-z]{1,2}(\$.*)?$/.test(d.split("/").pop())).length;
-    if (short / descriptors.length > 0.5)
-      warnings.push("dex 类名大面积混淆（短类名占比过半）：只有包名指纹的 SDK（数据集里 21/56 个）可能整片漏报，申报前请结合项目依赖核对。");
+    if (short / descriptors.length > 0.5) {
+      const pkgOnly = sdks.filter((s) => (s.package_prefixes || []).length
+        && !(s.so_files || []).length && !(s.meta_data_keys || []).length).length;
+      warnings.push("dex 类名大面积混淆（短类名占比过半）：只有包名指纹的 SDK（数据集里 "
+        + pkgOnly + "/" + sdks.length + " 个）可能整片漏报，申报前请结合项目依赖核对。");
+    }
   }
   if (descriptors.length
-      && !matches.some((m) => m.evidence.some((e) => e.startsWith("package:"))))
-    warnings.push("未见任何包名命中：若 APK 已混淆/加固，只有包名指纹的 SDK（21/56 个）无法检测，结果可能不完整。");
+      && !matches.some((m) => m.evidence.some((e) => e.startsWith("package:")))) {
+    const pkgOnly = sdks.filter((s) => (s.package_prefixes || []).length
+      && !(s.so_files || []).length && !(s.meta_data_keys || []).length).length;
+    warnings.push("未见任何包名命中：若 APK 已混淆/加固，只有包名指纹的 SDK（"
+      + pkgOnly + "/" + sdks.length + " 个）无法检测，结果可能不完整。");
+  }
 
   matches.sort((a, b) => a.sdk.category.localeCompare(b.sdk.category)
     || a.sdk.id.localeCompare(b.sdk.id));
@@ -342,7 +424,8 @@ async function scanApk(buf, sdks) {
     m.confidence = confidenceOf(m.evidence);
     m.confidence_label = confidenceLabel(m.evidence);
   }
-  return { matches, warnings };
+  return { matches, warnings,
+           unknownPrefixes: unknownPrefixes(descriptors, sdks) };
 }
 
 // ---- 申报表导出（和 CLI --format declaration 同一套规则） ----
@@ -407,7 +490,22 @@ function splitByConfidence(matches) {
 }
 
 // Markdown 版：与 Python to_declaration 逐行一致，测试拿两边输出对拍。
-function toDeclaration(matches, apkName, warnings) {
+function unknownSection(candidates) {
+  if (!candidates || !candidates.length) return [];
+  const lines = ["", "### 未知包前缀候选（数据集未收录，勿直接申报）", "",
+    "以下包前缀在 dex 里成片出现但不在数据集里，可能是未收录的"
+    + "第三方 SDK，也可能是自有代码/开源库，请人工确认：", "",
+    "| 包前缀 | 类数 | 样例类 |", "|---|---|---|"];
+  for (const c of candidates)
+    lines.push("| " + escCell(c.prefix) + " | " + c.class_count + " | "
+      + escCell((c.sample_classes || []).join(", ")) + " |");
+  lines.push("",
+    "确认是第三方 SDK 后，点这里一键反馈（已预填候选信息）："
+    + unknownIssueUrl(candidates), "");
+  return lines;
+}
+
+function toDeclaration(matches, apkName, warnings, unknown) {
   const lines = [];
   lines.push("## " + (apkName
     ? "第三方 SDK 申报清单：" + escCell(apkName) : "第三方 SDK 申报清单"));
@@ -416,7 +514,7 @@ function toDeclaration(matches, apkName, warnings) {
   if (!confirmed.length) {
     lines.push("未检测到可确认的第三方 SDK。");
     lines.push("");
-    lines.push("> 注意：21/56 个 SDK 只有包名指纹，APK 若已混淆/加固会整片"
+    lines.push("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
       + "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。");
     lines.push("");
   } else {
@@ -448,6 +546,7 @@ function toDeclaration(matches, apkName, warnings) {
     lines.push("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
       + "申报前请换成该 SDK 官方政策页链接。");
   for (const w of warnings || []) lines.push("> ⚠️ " + escCell(w));
+  lines.push(...unknownSection(unknown));
   lines.push("> 本清单由指纹匹配自动生成，申报前请逐项人工核对 SDK 名称、"
     + "使用目的与隐私政策链接，并按实际集成版本调整。");
   lines.push("");
@@ -481,5 +580,6 @@ function declarationTsv(matches) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { scanApk, dexDescriptors, axmlStrings, parseZip,
                      toDeclaration, declarationTsv, declarationRow,
+                     unknownPrefixes, unknownIssueBody, unknownIssueUrl,
                      DECLARATION_HEADER };
 }
