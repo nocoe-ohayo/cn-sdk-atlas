@@ -25,6 +25,9 @@ _UTF16_STR = re.compile(rb"(?:[\x20-\x7e]\x00){4,}")
 GENERIC_SO = {
     "libsqlite.so", "libc++_shared.so", "libssl.so", "libcrypto.so",
     "libz.so", "libpng.so", "libjpeg.so", "libcurl.so", "libmmkv.so",
+    # libnativeloader 是 Chromium 系通用加载器、liblbs 名字太泛，
+    # 都曾挂在具体 SDK 名下，命中了也不能说明装了那个 SDK。
+    "libnativeloader.so", "liblbs.so",
 }
 
 
@@ -45,10 +48,13 @@ class Match:
 
     @property
     def confidence(self) -> str:
-        # 包名命中基本就是真装了；只有 .so / meta-key 就弱一点，
-        # 比如 libsqlite.so 这种谁都可能带。
+        # 包名命中基本就是真装了；只有 .so / meta-key 就弱一点。
+        # 纯共用 meta-key 命中的是候选不是结论（同厂商几个 SDK 共用
+        # 一个 key，无法区分装的是哪个），给 low。
         kinds = {e.split(":", 1)[0] for e in self.evidence}
-        if "package" in kinds or len(kinds) >= 2:
+        if "meta-shared" in kinds and kinds <= {"meta", "meta-shared"}:
+            return "low"
+        if "package" in kinds or len(kinds - {"meta-shared"}) >= 2:
             return "high"
         return "medium"
 
@@ -82,18 +88,37 @@ def scan_apk(apk_path: str | Path, sdks: list[dict]) -> list[Match]:
             elif base == "AndroidManifest.xml":
                 manifest_strings |= _strings(zf.read(name))
 
-    # dex 里类名是 Lcom/umeng/analytics/... 这种斜杠形式，
-    # 把所有字符串拼成一个大 blob 做子串查找，比逐个比对快得多。
-    # 注意别用 \n 拼接后跨界匹配出假阳性——前缀里没有换行，
-    # 跨界拼出来的串不可能正好等于某个前缀，所以安全。
-    dex_blob = "\n".join(dex_strings)
+    # 包名匹配要带边界，不能子串乱撞：com.kwai 会子串命中
+    # com.kwaishou，字符串常量里随口提到某个包名也不算装了。
+    # 只认两种形态：
+    #  1) dex 类描述符 Lcom/umeng/analytics/MobclickAgent;
+    #  2) 点分全限定类名 com.umeng.analytics.MobclickAgent
+    #     （前缀后必须跟大写开头的类名段，裸包名字符串不算）
+    descriptors: list[str] = []
+    dotted: list[str] = []
+    for s in dex_strings:
+        if s.startswith("L") and s.endswith(";") and "/" in s:
+            descriptors.append(s[1:-1])
+        elif re.fullmatch(r"[a-zA-Z_$][\w$]*(\.[a-zA-Z_$][\w$]*)+", s):
+            dotted.append(s)
+
+    def package_hit(prefix: str) -> bool:
+        slash = prefix.replace(".", "/")
+        for d in descriptors:
+            if d == slash or d.startswith(slash + "/") or d.startswith(slash + "$"):
+                return True
+        for s in dotted:
+            if s.startswith(prefix + "."):
+                rest = s[len(prefix) + 1:]
+                if rest[:1].isupper():
+                    return True
+        return False
 
     matches: list[Match] = []
     for sdk in sdks:
         evidence: list[str] = []
         for prefix in sdk.get("package_prefixes", []):
-            slash = prefix.replace(".", "/")
-            if slash in dex_blob or prefix in dex_blob:
+            if package_hit(prefix):
                 evidence.append(f"package:{prefix}")
         for so in sdk.get("so_files", []):
             if so in GENERIC_SO:
@@ -130,6 +155,20 @@ def scan_apk(apk_path: str | Path, sdks: list[dict]) -> list[Match]:
 
     matches = [m for m in matches if not _meta_only_shared(m)]
 
+    # 全家都只有 meta 证据时（比如只看到 JPUSH_APPKEY，极光推送/统计/
+    # 认证共用），整组都报成 medium 等于申报清单凭空多两个 SDK。
+    # 标成 meta-shared 候选、confidence 降 low，让人核对而不是照抄。
+    meta_only = [m for m in matches
+                 if m.evidence and all(e.startswith("meta:") for e in m.evidence)]
+    for m in meta_only:
+        hit_keys = {e[5:] for e in m.evidence}
+        others = sorted({o.sdk["id"] for o in meta_only if o is not m
+                         and hit_keys & {e[5:] for e in o.evidence}})
+        if others:
+            m.evidence.append(
+                f"meta-shared:{','.join(sorted(hit_keys))} "
+                f"(ambiguous, also matches {', '.join(others)})")
+
     matches.sort(key=lambda m: (m.sdk["category"], m.sdk["id"]))
     return matches
 
@@ -165,6 +204,13 @@ def to_markdown(matches: list[Match], apk_name: str = "") -> str:
             )
         )
     lines.append("")
+    if any(m.confidence == "low" for m in matches):
+        lines.append(
+            "> Low-confidence rows share a meta-data key with sibling SDKs "
+            "and cannot be told apart from the manifest alone — candidates, "
+            "not confirmed installs. 低置信行是共用 meta-key 的候选，"
+            "仅凭 Manifest 无法区分装的是哪个，别直接抄进申报清单。"
+        )
     lines.append(
         "> Fingerprint match only — verify before filing store privacy declarations. "
         "指纹匹配仅供参考，申报前请人工核对。"

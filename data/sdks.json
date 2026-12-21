@@ -157,8 +157,7 @@
         "com.bytedance.pangle"
       ],
       "so_files": [
-        "libpanglearmor.so",
-        "libnativeloader.so"
+        "libpanglearmor.so"
       ],
       "vendor": "字节跳动"
     },
@@ -428,9 +427,7 @@
         "com.tencent.smtt",
         "com.tencent.tbs"
       ],
-      "so_files": [
-        "liblbs.so"
-      ],
+      "so_files": [],
       "vendor": "腾讯"
     },
     {

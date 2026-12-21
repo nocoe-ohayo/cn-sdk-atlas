@@ -9,3 +9,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s tests -v
+      - name: pip install and run from elsewhere
+        run: |
+          pip install .
+          cd /tmp
+          cn-sdk-atlas list | tail -1
+          python -c "from cn_sdk_atlas import load_dataset; assert len(load_dataset()) >= 40; print('bundled dataset ok')"

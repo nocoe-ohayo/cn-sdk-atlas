@@ -16,3 +16,6 @@ cn-sdk-atlas = "cn_sdk_atlas.cli:main"
 
 [tool.setuptools]
 packages = ["cn_sdk_atlas"]
+
+[tool.setuptools.package-data]
+cn_sdk_atlas = ["data/*.json"]

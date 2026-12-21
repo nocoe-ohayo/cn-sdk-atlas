@@ -32,7 +32,8 @@ class TestDataset(unittest.TestCase):
                 self.assertTrue(so.endswith(".so"), (s["id"], so))
                 # 通用库不许当指纹（libsqlite.so 误报融云的教训）
                 self.assertNotIn(so, {"libsqlite.so", "libc++_shared.so",
-                                      "libssl.so", "libcrypto.so"}, s["id"])
+                                      "libssl.so", "libcrypto.so",
+                                      "libnativeloader.so", "liblbs.so"}, s["id"])
                 # 版本号写死在文件名里一升级就漏报，用 glob（v*.so）
                 self.assertNotRegex(so, r"_v\d+(_\d+)*\.so$", (s["id"], so))
 
@@ -43,6 +44,12 @@ class TestDataset(unittest.TestCase):
             for p in s["package_prefixes"]:
                 self.assertNotIn(p, seen, f"{p}: {seen.get(p)} vs {s['id']}")
                 seen[p] = s["id"]
+
+
+    def test_packaged_copy_in_sync(self):
+        # pip 安装带的是包内副本，两份不一致 = 装完用的数据和仓库里看的不一样
+        packaged = (ROOT / "cn_sdk_atlas" / "data" / "sdks.json").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(packaged), DATA)
 
 
 if __name__ == "__main__":

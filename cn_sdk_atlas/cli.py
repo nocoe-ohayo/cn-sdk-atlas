@@ -19,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Detect Chinese third-party SDKs inside an APK. "
         "检测 APK 里集成的国产第三方 SDK。",
     )
+    # --data 放子命令前后都行，之前只能放前面，放错位置直接报错还不提示
     parser.add_argument("--data", help="path to sdks.json (default: bundled dataset)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -26,11 +27,19 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("apk", help="path to .apk file")
     p_scan.add_argument("--format", choices=["markdown", "json"], default="markdown")
     p_scan.add_argument("-o", "--output", help="write result to file instead of stdout")
+    p_scan.add_argument("--data", default=argparse.SUPPRESS,
+                        help="path to sdks.json (default: bundled dataset)")
 
-    sub.add_parser("list", help="list all SDKs in the dataset")
+    p_list = sub.add_parser("list", help="list all SDKs in the dataset")
+    p_list.add_argument("--data", default=argparse.SUPPRESS,
+                        help="path to sdks.json (default: bundled dataset)")
 
     args = parser.parse_args(argv)
-    sdks = load_dataset(args.data)
+    try:
+        sdks = load_dataset(args.data)
+    except (OSError, ValueError, KeyError) as e:
+        print(f"error: failed to load dataset: {e}", file=sys.stderr)
+        return 2
 
     if args.cmd == "list":
         for s in sorted(sdks, key=lambda x: (x["category"], x["id"])):
@@ -50,7 +59,11 @@ def main(argv: list[str] | None = None) -> int:
 
     out = to_json(matches) if args.format == "json" else to_markdown(matches, apk.name)
     if args.output:
-        Path(args.output).write_text(out, encoding="utf-8")
+        try:
+            Path(args.output).write_text(out, encoding="utf-8")
+        except OSError as e:
+            print(f"error: failed to write {args.output}: {e}", file=sys.stderr)
+            return 2
         print(f"wrote {args.output} ({len(matches)} SDKs)")
     else:
         print(out)

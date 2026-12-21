@@ -95,5 +95,28 @@ class TestScan(unittest.TestCase):
         self.assertIn("No known", to_markdown([]))
 
 
+    def test_package_prefix_boundary(self):
+        # 子串不算：com.kwaishou 不是 com.kwai，裸包名字符串也不算装了
+        matches = self.scan(dex_text=b"Lcom/kwaishou/video/Main;\x00com.umeng.analytics\x00see com.tencent.bugly docs")
+        ids = {m.sdk["id"] for m in matches}
+        self.assertNotIn("kuaishou-ads", ids)
+        self.assertNotIn("umeng-analytics", ids)
+        self.assertNotIn("bugly", ids)
+
+    def test_dotted_class_name_hit(self):
+        matches = self.scan(dex_text=b"com.umeng.analytics.MobclickAgent")
+        self.assertIn("umeng-analytics", {m.sdk["id"] for m in matches})
+
+    def test_shared_meta_only_is_low_candidate(self):
+        # 只有 JPUSH_APPKEY：极光三兄弟无法区分，标 low 候选别整组断言
+        manifest = "JPUSH_APPKEY".encode("utf-16-le")
+        matches = self.scan(manifest_text=manifest)
+        self.assertTrue(matches)
+        for m in matches:
+            self.assertEqual(m.confidence, "low", m.sdk["id"])
+            self.assertTrue(any(e.startswith("meta-shared:") for e in m.evidence))
+        self.assertIn("候选", to_markdown(matches, "app.apk"))
+
+
 if __name__ == "__main__":
     unittest.main()

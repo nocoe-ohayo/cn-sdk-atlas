@@ -3,8 +3,7 @@
 国产 Android SDK 指纹数据库 + APK 扫描小工具。
 An open fingerprint dataset of Chinese Android SDKs, plus a tiny APK scanner.
 
-![tests](https://img.shields.io/badge/tests-14%20passing-brightgreen)
-![dataset](https://img.shields.io/badge/SDKs-55-blue)
+[![tests](https://github.com/nocoe-ohayo/cn-sdk-atlas/actions/workflows/test.yml/badge.svg)](https://github.com/nocoe-ohayo/cn-sdk-atlas/actions/workflows/test.yml)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
 ## 为什么做这个 / Why
