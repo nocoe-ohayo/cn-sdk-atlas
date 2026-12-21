@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cn-sdk-atlas — 搜国产 SDK（名称/厂商/类别/数据类型/隐私链接）</title>
+<meta name="description" content="按名称、厂商、类别、收集的数据类型和隐私政策链接搜索国产第三方 SDK 指纹数据集，零后端，纯静态。">
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "PingFang SC", sans-serif;
+         max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.6; }
+  nav a { margin-right: 1rem; }
+  .controls { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0 .4rem; }
+  .controls label { display: flex; flex-direction: column; font-size: .85em;
+                    color: #888; gap: .2rem; }
+  .controls input[type="search"] { font: inherit; padding: .5rem .7rem;
+                    border-radius: 8px; border: 1px solid #888; min-width: 16rem;
+                    background: transparent; color: inherit; }
+  .controls select, .controls button { font: inherit; padding: .45rem .6rem;
+                    border-radius: 8px; border: 1px solid #888;
+                    background: transparent; color: inherit; }
+  .controls button { cursor: pointer; align-self: flex-end; }
+  .controls button:hover { border-color: #2f7; }
+  .status { color: #888; font-size: .9em; }
+  .card { border: 1px solid #8886; border-radius: 12px;
+          padding: .8rem 1rem; margin: .7rem 0; }
+  .card h2 { font-size: 1.05em; margin: 0 0 .2rem; }
+  .card p { margin: .25rem 0; }
+  .badge { display: inline-block; border: 1px solid #8888; border-radius: 999px;
+           padding: 0 .55rem; font-size: .8em; margin-right: .4rem; }
+  .badge.sdk { color: #1a7f37; border-color: #1a7f3788; }
+  .badge.portal { color: #b58900; border-color: #b5890088; }
+  .badge.none { color: #c0392b; border-color: #c0392b88; }
+  .chip { display: inline-block; background: #8882; border-radius: 6px;
+          padding: 0 .45rem; font-size: .85em; margin: 0 .3rem .3rem 0; }
+  .muted { color: #888; font-size: .9em; }
+  code { font-size: .88em; word-break: break-all; }
+  details { margin-top: .3rem; }
+  summary { cursor: pointer; color: #888; font-size: .9em; }
+</style>
+</head>
+<body>
+<nav>
+  <a href="index.html">扫 APK/AAB</a>
+  <strong>搜 SDK</strong>
+  <a href="https://github.com/nocoe-ohayo/cn-sdk-atlas">GitHub</a>
+</nav>
+<h1>搜 SDK</h1>
+<p>数据集里全部国产第三方 SDK 都在这了，不用先扫包也能查：叫什么、哪家公司的、
+干什么的、收集哪些数据、隐私政策链接在哪。申报表填到一半想核对一条，就来这搜。</p>
+<p class="muted">说清楚一件事：这里筛的是数据集记的「收集的数据类型」，不是
+manifest 权限清单。位置、手机号这种大概率对应一个运行时权限，但到底要不要、
+要哪个，以 SDK 接入文档和你实际开的功能为准。隐私链接分三档标好了，
+「厂商隐私门户」不是 SDK 专属页，交表前自己核一遍。</p>
+
+<div class="controls">
+  <label>关键词（名称/厂商/包名/隐私链接域名都行，空格分词）
+    <input type="search" id="q" placeholder="比如：极光、umeng.com、cn.jpush、位置">
+  </label>
+  <label>类别<select id="category"></select></label>
+  <label>厂商<select id="vendor"></select></label>
+  <label>收集的数据类型（权限相关）<select id="dataType"></select></label>
+  <label>隐私链接<select id="scope"></select></label>
+  <label>排序
+    <select id="sort">
+      <option value="">数据集顺序</option>
+      <option value="name">按名称</option>
+      <option value="vendor">按厂商</option>
+      <option value="category">按类别</option>
+    </select>
+  </label>
+  <button type="button" id="clear">清空筛选</button>
+</div>
+<p class="status" id="status" aria-live="polite">加载数据集中…</p>
+<div id="out"></div>
+
+<p><small>数据由 <code>scripts/build_search.py</code> 从
+<a href="https://github.com/nocoe-ohayo/cn-sdk-atlas/blob/main/data/sdks.json">data/sdks.json</a>
+生成，和扫描页、pip 包用的是同一份。缺了哪个 SDK 或者指纹错了，开 issue 或 PR。
+指纹匹配仅供参考，申报前请人工核对。</small></p>
+
+<script src="search.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const out = $("out"), status = $("status");
+let sdks = [];
+
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text != null) n.textContent = text;  // 一律 textContent，数据里塞什么都注入不了
+  if (cls) n.className = cls;
+  return n;
+}
+
+function fillSelect(sel, allLabel, entries) {
+  sel.replaceChildren();
+  const all = el("option", allLabel); all.value = ""; sel.append(all);
+  for (const [value, text] of entries) {
+    const o = el("option", text); o.value = value; sel.append(o);
+  }
+}
+
+function currentFilters() {
+  return { q: $("q").value.trim(), category: $("category").value,
+           vendor: $("vendor").value, dataType: $("dataType").value,
+           scope: $("scope").value };
+}
+
+function syncUrl(f) {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) if (v) p.set(k, v);
+  if ($("sort").value) p.set("sort", $("sort").value);
+  const qs = p.toString();
+  history.replaceState(null, "", qs ? "?" + qs : location.pathname);
+}
+
+function card(sdk) {
+  const c = el("article", null, "card");
+  c.append(el("h2", sdk.name_zh + " (" + sdk.name_en + ")"));
+  const badges = el("p");
+  badges.append(el("span", label(CATEGORY_LABELS, sdk.category), "badge"));
+  badges.append(el("span", SCOPE_LABELS[sdk.privacy_url_scope]
+                   || sdk.privacy_url_scope, "badge " + sdk.privacy_url_scope));
+  c.append(badges);
+  c.append(el("p", "厂商：" + sdk.vendor));
+  c.append(el("p", sdk.purpose));
+  const chips = el("p");
+  for (const t of sdk.data_types || [])
+    chips.append(el("span", label(DATA_TYPE_LABELS, t), "chip"));
+  if (!chips.childNodes.length) chips.append(el("span", "数据类型未记录", "muted"));
+  c.append(chips);
+  const priv = el("p", "隐私政策：");
+  // 只认 https，数据里混进 javascript: 之类的也不给它当链接的机会
+  if (sdk.privacy_url && sdk.privacy_url.startsWith("https://")) {
+    const a = el("a", sdk.privacy_url);
+    a.href = sdk.privacy_url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    priv.append(a);
+  } else {
+    priv.append(el("span", "待补充（还没核实到官方页，不编链接）", "muted"));
+  }
+  c.append(priv);
+  const fp = [];
+  if (sdk.package_prefixes.length)
+    fp.push("包名前缀：" + sdk.package_prefixes.join(", "));
+  if (sdk.so_files.length) fp.push(".so：" + sdk.so_files.join(", "));
+  if (sdk.meta_data_keys.length)
+    fp.push("meta-data：" + sdk.meta_data_keys.join(", "));
+  if (fp.length) {
+    const d = el("details");
+    d.append(el("summary", "指纹（扫包时靠这些认）"));
+    for (const line of fp) {
+      const p = el("p"); p.append(el("code", line)); d.append(p);
+    }
+    c.append(d);
+  }
+  return c;
+}
+
+function render() {
+  const f = currentFilters();
+  const hits = sortSdks(filterSdks(sdks, f), $("sort").value);
+  status.textContent = "共 " + sdks.length + " 个 SDK，筛出 " + hits.length + " 个";
+  if (!hits.length) {
+    out.replaceChildren(el("p",
+      "一个都没筛出来。换个关键词试试，或者数据集里真没有——"
+      + "确认是第三方 SDK 的话去 GitHub 开 issue 告诉我。"));
+  } else {
+    const frag = document.createDocumentFragment();
+    for (const sdk of hits) frag.append(card(sdk));
+    out.replaceChildren(frag);
+  }
+  syncUrl(f);
+}
+
+fetch("search-data.json").then(r => {
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}).then(data => {
+  sdks = data.sdks;
+  fillSelect($("category"), "全部类别",
+    Object.entries(data.categories).map(([k, n]) =>
+      [k, label(CATEGORY_LABELS, k) + " · " + n]));
+  fillSelect($("vendor"), "全部厂商", data.vendors.map(v => [v, v]));
+  fillSelect($("dataType"), "全部数据类型",
+    Object.entries(data.data_types).map(([k, n]) =>
+      [k, label(DATA_TYPE_LABELS, k) + " · " + n]));
+  fillSelect($("scope"), "全部隐私链接",
+    Object.entries(data.privacy_scopes).map(([k, n]) =>
+      [k, (SCOPE_LABELS[k] || k) + " · " + n]));
+  // 链接里带了筛选条件就直接套上，分享出去的链接打开就是筛好的
+  const p = new URLSearchParams(location.search);
+  for (const id of ["q", "category", "vendor", "dataType", "scope", "sort"])
+    if (p.get(id)) $(id).value = p.get(id);
+  render();
+}).catch(e => {
+  status.textContent = "数据集 search-data.json 加载失败：" + e.message
+    + "（本地直接双击打开 html 的话 fetch 会被浏览器拦，起个 http server 再看）";
+});
+
+for (const id of ["q", "category", "vendor", "dataType", "scope", "sort"])
+  $(id).addEventListener("input", render);
+$("clear").addEventListener("click", () => {
+  for (const id of ["q", "category", "vendor", "dataType", "scope", "sort"])
+    $(id).value = "";
+  render();
+});
+</script>
+</body>
+</html>

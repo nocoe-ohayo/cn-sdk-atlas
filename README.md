@@ -14,7 +14,9 @@ https://nocoe-ohayo.github.io/cn-sdk-atlas/
 
 ![浏览器版扫一个示例 apk](https://raw.githubusercontent.com/nocoe-ohayo/cn-sdk-atlas/main/assets/screenshot.png)
 
-拖进去就行。结果能导出申报表，Markdown 下载，或者复制 TSV 粘到 Excel / 在线表格里。低置信度的候选单独放一区，不跟正式清单混。跟 CLI 用同一套规则、同一份数据，测试盯着两边别跑偏。
+拖进去就行。只想查某个 SDK 是哪家的、收集什么、隐私链接在哪，不用扫包，
+[搜索页](https://nocoe-ohayo.github.io/cn-sdk-atlas/search.html) 按名称/厂商/类别/
+收集的数据类型/隐私链接筛，63 个全在。结果能导出申报表，Markdown 下载，或者复制 TSV 粘到 Excel / 在线表格里。低置信度的候选单独放一区，不跟正式清单混。跟 CLI 用同一套规则、同一份数据，测试盯着两边别跑偏。
 
 ## 怎么跑
 
@@ -27,7 +29,7 @@ cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 cn-sdk-atlas --version
 ```
 
-装不上（比如我还没传 PyPI，或者你那边 pypi 抽风）就 clone 下来直接跑，一样：
+装不上（比如我还没传 PyPI——包已经 build 好验过了，就差我拿自己的 token 传，步骤写在 RELEASING.md——或者你那边 pypi 抽风）就 clone 下来直接跑，一样：
 
 ```bash
 git clone https://github.com/nocoe-ohayo/cn-sdk-atlas
@@ -133,11 +135,11 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 122 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 154 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
-改 `data/sdks.json` 开 PR 就行。细节在 [CONTRIBUTING.md](https://github.com/nocoe-ohayo/cn-sdk-atlas/blob/main/CONTRIBUTING.md)，主要是数据集有 3 份要同步，还有指纹得给我个来源链接，不然我不敢合。
+改 `data/sdks.json` 开 PR 就行。细节在 [CONTRIBUTING.md](https://github.com/nocoe-ohayo/cn-sdk-atlas/blob/main/CONTRIBUTING.md)，改完跑一遍 `python3 scripts/build_search.py`，三份数据集副本和搜索页数据它自动同步，还有指纹得给我个来源链接，不然我不敢合。
 
 这就是个静态指纹匹配，不是合规审计，不保证过审。MIT，随便用。
 

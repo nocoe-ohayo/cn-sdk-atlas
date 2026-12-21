@@ -7,7 +7,7 @@ from .detector import (
     unknown_issue_url,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 __all__ = ["Match", "ScanResult", "load_dataset", "scan_apk",
            "scan_apk_detailed", "scan_aab", "scan_aab_detailed",
            "to_markdown", "to_json",

@@ -8,6 +8,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # 数据集三份副本 + 搜索页数据都是生成的，漂移了直接红
+      - run: python scripts/build_search.py --check
       - run: python -m unittest discover -s tests -v
       - name: pip install and run from elsewhere
         run: |
@@ -19,8 +21,10 @@ jobs:
       # wheel 里要是丢了 sdks.json，装完就是个空壳，之前真差点这样
       - name: build wheel/sdist and check the dataset is inside
         run: |
-          pip install build
+          pip install build twine
           python -m build
+          # 元数据写错了等传 PyPI 才发现就晚了，CI 里先 twine check 一遍
+          python -m twine check dist/*
           python - <<'EOF'
           import glob, tarfile, zipfile
           whl = glob.glob("dist/*.whl")[0]

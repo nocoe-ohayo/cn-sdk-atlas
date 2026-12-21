@@ -10,9 +10,11 @@ mostly i need data, not code.
    `category`, `package_prefixes`, `so_files`, `meta_data_keys`,
    `data_types`, `purpose`, `privacy_url`, `privacy_url_scope`
    (`sdk`/`portal`/`none` — don't mark a portal root path as `sdk`).
-2. copy the same file over `cn_sdk_atlas/data/sdks.json` and
-   `docs/sdks.json`. yes, three copies, pip package + browser demo
-   each need one. tests check they match.
+2. run `python3 scripts/build_search.py`. the dataset lives in three
+   places (repo, pip package, browser pages) plus the search page's
+   `docs/search-data.json` — the script syncs all of them from
+   `data/sdks.json`, don't hand-copy. CI runs it with `--check` and
+   fails if anything drifted.
 3. at least one fingerprint that can actually match, package prefix
    if you can get it.
 4. link a source in the pr — integration docs, or a jadx /
