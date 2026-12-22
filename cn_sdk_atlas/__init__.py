@@ -58,10 +58,11 @@ from .catalog import (coverage, find_sdks, sdk_aliases,
 from .r8mapping import (find_mapping_files, mapping_kind,
                         scan_mapping, scan_mapping_detailed)
 from .sarif import to_sarif
-from .snapshot import is_snapshot_path, load_snapshot
+from .snapshot import (is_snapshot_path, load_snapshot,
+                       looks_like_snapshot)
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.25.0"
+__version__ = "0.26.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -102,6 +103,7 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "matrix_to_json", "matrix_to_csv",
            "unknown_issue_body", "unknown_issue_url",
            "is_snapshot_path", "load_snapshot",
+           "looks_like_snapshot",
            "find_sdks", "sdk_aliases", "coverage",
            "show_to_markdown", "show_to_json",
            "scan_mapping", "scan_mapping_detailed",

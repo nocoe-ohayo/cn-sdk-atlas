@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -160,9 +160,13 @@ apk/aab 可以混着比。比四样：SDK 新增/移除/置信度变化、权限
 cn-sdk-atlas scan app-v1.apk --format json --permissions -o baseline.json
 cn-sdk-atlas diff baseline.json app-v2.apk --fail-on-change
 cn-sdk-atlas diff baseline-v1.json baseline-v2.json   # 两份快照也能对
+cn-sdk-atlas check baseline.json declared.csv         # 快照不只是 diff 能吃
+cn-sdk-atlas privacy baseline.json                    # 隐私标签、matrix、sbom、scan 全认
+cn-sdk-atlas matrix baseline.json app-v2.apk
+cn-sdk-atlas sbom baseline.json
 ```
 
-基线里有 SDK、置信度、确切版本、权限、写死域名、未知包前缀，所以 SDK 新增/移除/升版本、权限和域名增减都比得出来，`--allow` 照样能用。置信度以快照当时记录的为准，规则后来改了也不会凭空 diff 出变化。数据集后来删掉的 SDK，快照里留着名字，移除了照样报得出是谁。
+基线里有 SDK、置信度、确切版本、权限、写死域名、未知包前缀，所以 SDK 新增/移除/升版本、权限和域名增减都比得出来，`--allow` 照样能用。置信度以快照当时记录的为准，规则后来改了也不会凭空 diff 出变化。数据集后来删掉的 SDK，快照里留着名字，移除了照样报得出是谁。快照当输入时输出会明说这是旧记录不是现扫的包——快照多旧结果就多旧，拿它对账前确认它对应的是要交的那个版本。`scan baseline.json --format json --permissions` 再导出一份也行，当初扫的类型和域名都保留，不越导越残。
 
 老格式也认。以前 `scan --format json` 的裸数组只有 SDK 列表，拿它当基线就只比 SDK，权限和域名明说没记、不比——拿「没记」当「没有」，新版每个权限都会报成新增，全是假变化。`package.json` 不是快照，还是 RN 依赖清单那条路。快照格式坏了直接 exit 2，不拿一份空基线吓你。生成基线时 `--no-unknown` 不许带，藏了未知前缀还写基线等于宣称当时没有。
 
@@ -514,7 +518,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 451 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 460 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

@@ -2105,6 +2105,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "入口类，-keep 保住原名的 SDK 类不在里面，"
                 "「未检测到」不等于没集成；mapping 还得跟要"
                 "申报的包同一次构建。")
+        elif source_kind == "snapshot":
+            lines.append(
+                "> 注意：这是上次 scan 存的基线快照，不是现扫"
+                "的包。快照多旧结果就多旧，当时没扫到的现在"
+                "也不会凭空出现。")
         else:
             lines.append(
                 "> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
@@ -2166,6 +2171,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "那次构建里；但 -keep 保住原名的类不在 mapping "
                 "里，没报出来的不等于没接，mapping 跟包不是"
                 "同一次构建的话整份都别信。")
+        if source_kind == "snapshot":
+            lines.append(
+                "> 这是基线快照记录的结果，不是现扫的包："
+                "置信度和证据以当时为准，数据集/规则后来改了"
+                "不会重算。快照多旧结果就多旧。")
         if any(m.sdk["id"] in allowed for m in matches):
             lines.append(
                 "> allowlisted 的 SDK 只是不触发 --fail-on，照样在包里、"
@@ -2404,6 +2414,9 @@ def to_declaration(matches: list[Match], apk_name: str = "",
             lines.append("> 注意：mapping 里只有被改名的类、seeds 里只有"
                          "入口类，-keep 保住原名的 SDK 类不在里面，"
                          "「未检测到」不等于没集成。")
+        elif source_kind == "snapshot":
+            lines.append("> 注意：这是基线快照记录，不是现扫的包，"
+                         "快照多旧结果就多旧。")
         else:
             lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
                          "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
@@ -2456,6 +2469,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         lines.append("> 本表来自扫 mapping/seeds：-keep 保住原名的类"
                      "不在 mapping 里，没报出来的不等于没接；"
                      "mapping 跟包不是同一次构建的话整份都别信。")
+    if source_kind == "snapshot" and confirmed:
+        lines.append("> 本表来自基线快照记录，不是现扫的包："
+                     "置信度以当时为准，快照多旧结果就多旧，"
+                     "申报前确认快照对应的是要交的那个版本。")
     if any(m.sdk.get("privacy_url") and m.sdk.get("privacy_url_scope", "portal") != "sdk"
            for m in confirmed):
         lines.append("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"

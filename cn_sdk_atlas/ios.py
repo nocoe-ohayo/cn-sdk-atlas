@@ -948,6 +948,13 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         # usage.txt 也在这条：scan_mapping_detailed
         # 会明确拒绝它，别让它掉进 apk 扫描报个怪错
         return scan_mapping_detailed(p, sdks)
+    from .snapshot import (is_snapshot_path, load_snapshot,
+                           looks_like_snapshot)
+    if is_snapshot_path(p) and looks_like_snapshot(p):
+        # 基线快照当通用输入：check/privacy/matrix/sbom
+        # 都走这个入口，旧包不用留着也能对账。名字认完
+        # 再看它，packages-lock.json 那种清单不会被抢
+        return load_snapshot(p, sdks)
     if _sniff_kind(p):
         return scan_lockfile_detailed(p, sdks)
     if _dep_sniff(p):

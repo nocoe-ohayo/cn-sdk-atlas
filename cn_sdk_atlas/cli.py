@@ -24,6 +24,7 @@
     python -m cn_sdk_atlas scan app.apk --format json --permissions -o baseline.json  # 存基线快照
     python -m cn_sdk_atlas diff baseline.json new.apk --fail-on-change  # 旧包不用留着
     python -m cn_sdk_atlas check app.apk declared.csv  # 申报表对账，漏报 exit 1
+    python -m cn_sdk_atlas check baseline.json declared.csv  # 基线快照也能当输入，check/privacy/matrix/sbom 都行，旧包不用留
     python -m cn_sdk_atlas check app.apk declared.csv --fix declared-fixed.csv  # 修好的表直接写出来
     python -m cn_sdk_atlas check app.apk 隐私政策.html --policy  # 政策正文跟检出对一遍，只提品牌不算
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
@@ -141,8 +142,10 @@ def main(argv: list[str] | None = None) -> int:
                      "manifest.json/packages-lock.json, EDM4U "
                      "*Dependencies.xml), .hap/.app/.har, "
                      "local .aar/.jar/.xcframework/.framework, "
-                     "R8 mapping.txt/seeds.txt, "
-                     "or a directory containing them")
+                     "R8 mapping.txt/seeds.txt, a baseline "
+                     "snapshot .json from scan --format json "
+                     "--permissions, or a directory "
+                     "containing them")
     p_scan.add_argument("apk", help="path to .apk/.aab/.ipa, dependency "
                                     "file, .aar/.jar/.xcframework/"
                                     ".framework, or directory with "
@@ -414,7 +417,12 @@ def main(argv: list[str] | None = None) -> int:
             matches, warnings, unknown, allowed,
             permissions=perms,
             permissions_known=result.permissions_known,
-            source_kind=result.kind,
+            # 快照再导出保留当初扫的类型，不然 source_kind
+            # 变成 snapshot，之后 diff 权限那块就比不了了
+            source_kind=(result.snapshot_source_kind
+                         if result.kind == "snapshot"
+                         and result.snapshot_source_kind
+                         else result.kind),
             domains=result.domains if snapshot_mode else None),
         "declaration": lambda: to_declaration(
             matches, apk.name, warnings, unknown, allowed,

@@ -1,4 +1,4 @@
-"""基线快照：拿上次 scan 的 json 当 diff 的旧版。
+"""基线快照：拿上次 scan 的 json 当输入，包不用留着。
 
 diff 以前要两个包都在手边。旧包早删了、或者 CI 里只
 存了上次的扫描结果，就没法比。其实 scan --format json
@@ -7,6 +7,16 @@ diff 以前要两个包都在手边。旧包早删了、或者 CI 里只
 
     cn-sdk-atlas scan app.apk --format json --permissions -o baseline.json
     cn-sdk-atlas diff baseline.json new.apk --fail-on-change
+    cn-sdk-atlas check baseline.json declared.csv
+    cn-sdk-atlas privacy baseline.json
+    cn-sdk-atlas matrix baseline.json new.apk
+    cn-sdk-atlas sbom baseline.json
+
+scan/check/privacy/matrix/sbom 全认它（scan_any_detailed
+统一入口），不只是 diff。丑话：快照多旧结果就多旧，
+置信度和证据以当时记录为准，数据集和规则后来改了
+不会拿新规则重算旧快照——重算会凭空变出一堆变化。
+要现扫的结果就扫现包，别拿快照冒充。
 
 老格式也认：裸数组（以前 scan --format json 的输出）
 只有 SDK 列表，没有权限/域名，那就只比 SDK，权限和
@@ -41,6 +51,21 @@ def is_snapshot_path(path: str | Path) -> bool:
     p = Path(path)
     return p.is_file() and p.suffix.lower() == ".json" \
         and p.name not in _NOT_SNAPSHOT
+
+
+def looks_like_snapshot(path: str | Path) -> bool:
+    """内容长得像不像快照。scan/check 那边入口更宽：
+    随便一份 .json（Unity 的 manifest.json 之类）不该
+    被当成坏快照报错，先看内容像不像再认。裸数组格式
+    以 [ 开头，新格式第一个键就是 matches。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096)
+    except OSError:
+        return False
+    text = head.decode("utf-8-sig", "ignore").lstrip()
+    return text.startswith("[") or (
+        text.startswith("{") and '"matches"' in text)
 
 
 def _str_list(value, what: str, name: str) -> list[str]:
@@ -93,7 +118,8 @@ def load_snapshot(path: str | Path,
         if "permissions" in doc and not permissions_known:
             warnings.append(
                 "快照里 permissions_known 不是 true，权限"
-                "那块不比，空着不等于当时没权限。")
+                "信息没记全，空着不等于当时没权限，"
+                "diff 时那块不比。")
         domains_known = "domains" in doc
         domains = _str_list(doc.get("domains", []),
                             "domains", p.name)
