@@ -304,9 +304,9 @@ class TestFloodsAndCrashes(unittest.TestCase):
 
     def test_plain_xml_tag_flood_no_hang(self):
         # "<a <a <a..." 旧版标签正则回溯挂死
-        meta, comps = detector._parse_plain_manifest(
+        meta, comps, perms = detector._parse_plain_manifest(
             "<manifest>" + "<a " * 200000)
-        self.assertEqual((meta, comps), (set(), set()))
+        self.assertEqual((meta, comps, perms), (set(), set(), set()))
 
     def test_surrogate_dataset_rejected_and_output_safe(self):
         bad = dict(SDKS[0], name_zh="x\ud800y")

@@ -94,7 +94,7 @@ def build_elf(machine=183):
 
 
 def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
-               extra=(), package="com.example.myapp",
+               extra=(), permissions=(), package="com.example.myapp",
                meta_android=True, comp_android=True,
                element_ns=None, in_queries=False):
     """带元素 chunk 的最小二进制 AndroidManifest.xml。
@@ -117,8 +117,10 @@ def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
     ns = "http://schemas.android.com/apk/res/android"
     pool = []
     for s in ["manifest", "application", "service", "meta-data", "queries",
+              "uses-permission",
               "name", "package", "value", ns, package] + meta + comps \
-            + list(extra) + ([element_ns] if element_ns else []):
+            + list(permissions) + list(extra) \
+            + ([element_ns] if element_ns else []):
         if s not in pool:
             pool.append(s)
     idx = {s: i for i, s in enumerate(pool)}
@@ -160,6 +162,9 @@ def build_axml(strings=(), utf8=False, meta_keys=(), components=(),
 
     chunks = [pool_chunk,
               start("manifest", [attr("package", package, android=False)])]
+    for perm in permissions:
+        chunks += [start("uses-permission", [attr("name", perm)]),
+                   end("uses-permission")]
     if in_queries:
         chunks += [start("queries", [])]
     else:
@@ -234,7 +239,8 @@ def _pb_node(element: bytes) -> bytes:
 
 
 def build_proto_manifest(meta_keys=(), components=(), package="com.example.myapp",
-                         meta_values=None, extra_children=(), app_attrs=()):
+                         meta_values=None, extra_children=(), app_attrs=(),
+                         permissions=()):
     """AAB 里的 protobuf AndroidManifest.xml（aapt2 XmlNode）。
 
     meta_values 给 meta-data 塞 value（value 里写个 key 名不算证据，
@@ -253,10 +259,13 @@ def build_proto_manifest(meta_keys=(), components=(), package="com.example.myapp
         ])))
     app_children += list(extra_children)
     app = _pb_element("application", list(app_attrs), app_children)
+    perm_nodes = [_pb_node(_pb_element(
+        "uses-permission", [_pb_attr("name", perm)]))
+        for perm in permissions]
     root = _pb_element(
         "manifest",
         [_pb_attr("package", package, ns="")],
-        [_pb_node(app)],
+        perm_nodes + [_pb_node(app)],
         ns_decls=[("android", ANDROID_NS)])
     return _pb_node(root)
 

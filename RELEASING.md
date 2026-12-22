@@ -1,7 +1,8 @@
 # 发 PyPI 的步骤
 
-先说清：**现在还没发。** 0.4.0 的包已经在本地 build 好、twine check 过、
-干净 venv 里装 wheel 跑过 CLI 了，就差最后一步上传。上传要用我自己的
+先说清：**现在还没发。** 0.5.0 的 wheel 已经在本地 build 出来了，
+上传前照下面步骤 twine check 一遍、干净 venv 里装 wheel 跑一遍 CLI。
+上传要用我自己的
 PyPI 账号 token，这一步谁也替不了我，token 更不能贴进仓库、issue 或者
 聊天里。下面的命令都是我自己在自己机器上跑的。
 
@@ -90,7 +91,7 @@ python3 -m twine upload dist/*
 python3 -m venv /tmp/atlas-pypi
 /tmp/atlas-pypi/bin/pip install cn-sdk-atlas
 /tmp/atlas-pypi/bin/cn-sdk-atlas --version
-git tag v0.4.0 && git push origin v0.4.0
+git tag v0.5.0 && git push origin v0.5.0
 ```
 
 然后在 GitHub 上发个 Release，把 `dist/` 里的 wheel 和 sdist 挂上去。

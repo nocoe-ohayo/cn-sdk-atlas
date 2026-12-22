@@ -222,6 +222,15 @@ class ScanResult:
     # 数据集里没有、但 dex 里成片出现的包前缀候选（可能是没收录的
     # SDK，也可能是自有代码/开源库），见 _unknown_prefixes。
     unknown_prefixes: list[dict] = field(default_factory=list)
+    # Manifest 里声明的 uses-permission。manifest 解析不了退回
+    # 字符串扫描时 permissions_known=False，空列表不等于没权限，
+    # diff 时要把这话说清，别把「看不见」报成「删了」。
+    permissions: list[str] = field(default_factory=list)
+    permissions_known: bool = True
+    # dex 字符串里写死的 URL 域名。只有 diff 时才扫（全字符串池
+    # 过一遍不便宜），普通 scan 不填。动态下发/拼出来的域名
+    # 这里看不见，它不是抓包。
+    domains: list[str] = field(default_factory=list)
 
 
 class MatchList(list):
@@ -362,7 +371,17 @@ def _read_capped(zf: zipfile.ZipFile, info: zipfile.ZipInfo, cap: int,
     return b"".join(chunks)
 
 
-def _dex_descriptors(blob: bytes):
+# dex 字符串里写死的 URL 域名。只认带 scheme 的：裸域名和包名
+# 长得太像（com.example.foo），全收就是噪音。user@host 这种
+# 带 userinfo 的也认，端口不算域名的一部分。
+_URL_HOST = re.compile(
+    r"(?i)\b(?:https?|wss?)://(?:[^/@\s]+@)?"
+    r"([a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)(?::\d+)?")
+MAX_DOMAINS = 20_000  # 真包写死域名到不了这，超了是塞字符串刷屏
+
+
+def _dex_descriptors(blob: bytes, want_domains: bool = False):
     """解析 dex header，回 (defined, referenced) 两个描述符列表。
 
     defined 是 class_defs 里真定义了的类；referenced 是
@@ -462,6 +481,16 @@ def _dex_descriptors(blob: bytes):
             if m.group(1) not in seen:
                 seen.add(m.group(1))
                 referenced.append(m.group(1))
+    domains: set[str] = set()
+    if want_domains:
+        # 全字符串池过一遍，只在 diff 时开。没 "://" 的直接跳，
+        # 大部分字符串（类名/方法名）走不到正则那步。
+        for i in range(string_ids_size):
+            if len(domains) >= MAX_DOMAINS:
+                break
+            s = dex_string(i)
+            if s and len(s) <= 2048 and "://" in s:
+                domains.update(m.lower() for m in _URL_HOST.findall(s))
     defined: list[str] = []
     defined_seen: set[str] = set()
     for i in range(class_defs_size):
@@ -475,6 +504,8 @@ def _dex_descriptors(blob: bytes):
         if d and d not in defined_seen:
             defined_seen.add(d)
             defined.append(d)
+    if want_domains:
+        return defined, referenced, domains
     return defined, referenced
 
 
@@ -574,6 +605,8 @@ def _resolve_class(name, pkg):
 _META_PARENTS = {"application", "activity", "activity-alias", "service",
                  "receiver", "provider", "instrumentation"}
 
+_PERMISSION_TAGS = {"uses-permission", "uses-permission-sdk-23"}
+
 
 def _placement_ok(tag, parent_tag, parent_ok, is_root):
     """元素位置合不合法（父元素本身也得在合法位置上）。"""
@@ -587,11 +620,15 @@ def _placement_ok(tag, parent_tag, parent_ok, is_root):
         return parent_tag == "application"
     if tag == "meta-data":
         return parent_tag in _META_PARENTS
+    if tag in _PERMISSION_TAGS:
+        # 权限只能挂 manifest 底下，塞进 application/queries 里
+        # 系统不认，diff 里也不能算它申请了
+        return parent_tag == "manifest"
     return True  # uses-sdk/queries/intent-filter 之类，位置不挑
 
 
 def _parse_axml(blob):
-    """二进制 Manifest -> (meta_keys, components, pool, broken, saw_el)。
+    """二进制 Manifest -> (meta, comps, perms, pool, broken, saw_el)。
 
     只认元素属性：meta-data 的 android:name 是 key，组件的
     android:name 是类名。池子里躺着的其它字符串一概不算。
@@ -605,7 +642,7 @@ def _parse_axml(blob):
     if len(blob) < 8 or blob[:4] != b"\x03\x00\x08\x00":
         return None
     pool = None
-    meta, comps, pkg = set(), set(), ""
+    meta, comps, perms, pkg = set(), set(), set(), ""
     saw_el = broken = False
     stack: list[tuple] = []  # (tag, placement_ok)
     stack_tags: Counter = Counter()  # 免得错位 end element 时
@@ -692,6 +729,9 @@ def _parse_axml(blob):
                         elif tag == "meta-data" \
                                 and attrs.get(("android", "name")):
                             meta.add(attrs[("android", "name")])
+                        elif tag in _PERMISSION_TAGS \
+                                and attrs.get(("android", "name")):
+                            perms.add(attrs[("android", "name")])
                         elif tag in _COMPONENT_TAGS:
                             if attrs.get(("android", "name")):
                                 comps.add(attrs[("android", "name")])
@@ -705,7 +745,8 @@ def _parse_axml(blob):
     if pool is None:
         return None
     comps = {_resolve_class(c, pkg) for c in comps}
-    return meta, comps, {s for s in pool if s}, broken or not saw_el, saw_el
+    return (meta, comps, perms, {s for s in pool if s},
+            broken or not saw_el, saw_el)
 
 
 # AAB 的 manifest 是 protobuf（aapt2 Resources.proto 的 XmlNode），
@@ -771,7 +812,7 @@ def _proto_str(raw):
 
 
 def _parse_proto_manifest(blob):
-    """protobuf XmlNode manifest -> (meta_keys, components) 或 None。
+    """protobuf XmlNode manifest -> (meta, comps, perms) 或 None。
 
     认法和 AXML 一致：只认元素属性，meta-data 的 android:name
     是 key、组件的 android:name 是类名；别的命名空间下的同名
@@ -787,7 +828,7 @@ def _parse_proto_manifest(blob):
                 root = value  # oneof element，后出现的覆盖先前的
         if root is None:
             return None
-        meta, comps, pkg = set(), set(), ""
+        meta, comps, perms, pkg = set(), set(), set(), ""
         # 显式栈迭代，嵌套再深也不爆 Python 递归
         stack = [(root, 0, None, True)]
         elements = 0
@@ -844,6 +885,9 @@ def _parse_proto_manifest(blob):
                     pkg = attrs.get(("none", "package"), pkg)
                 elif tag == "meta-data" and attrs.get(("android", "name")):
                     meta.add(attrs[("android", "name")])
+                elif tag in _PERMISSION_TAGS \
+                        and attrs.get(("android", "name")):
+                    perms.add(attrs[("android", "name")])
                 elif tag in _COMPONENT_TAGS:
                     if attrs.get(("android", "name")):
                         comps.add(attrs[("android", "name")])
@@ -857,7 +901,7 @@ def _parse_proto_manifest(blob):
                         stack.append((value, depth + 1, tag, ok))
     except (ValueError, UnicodeDecodeError):
         return None
-    return meta, {_resolve_class(c, pkg) for c in comps}
+    return meta, {_resolve_class(c, pkg) for c in comps}, perms
 
 
 
@@ -889,7 +933,7 @@ def _xml_attr(attrs: str, name: str):
 
 
 def _parse_plain_manifest(text: str):
-    """apktool 明文 XML -> (meta_keys, components)。
+    """apktool 明文 XML -> (meta, comps, perms)。
 
     不引 XML 解析器（内部实体展开是另一口锅），手写 token 扫描：
     先剥注释/CDATA/处理指令/DOCTYPE（里面的标签不算数），再按
@@ -904,7 +948,7 @@ def _parse_plain_manifest(text: str):
     text = re.sub(r"<!\[CDATA\[.*?\]\]>", "", text, flags=re.S)
     text = re.sub(r"<\?.*?\?>", "", text, flags=re.S)
     text = re.sub(r"<!DOCTYPE(?:[^>\[]|\[.*?\])*>", "", text, flags=re.S)
-    meta, comps, pkg = set(), set(), ""
+    meta, comps, perms, pkg = set(), set(), set(), ""
     stack = []  # (tag, placement_ok, default_ns, {prefix: ns_uri})
     stack_tags: Counter = Counter()
     for m in re.finditer(
@@ -959,6 +1003,10 @@ def _parse_plain_manifest(text: str):
                 name = android_attr("name")
                 if name:
                     meta.add(name)
+            elif tag in _PERMISSION_TAGS:
+                name = android_attr("name")
+                if name:
+                    perms.add(name)
             elif tag in _COMPONENT_TAGS:
                 for local in ("name", "targetActivity"):
                     name = android_attr(local)
@@ -967,20 +1015,21 @@ def _parse_plain_manifest(text: str):
         if not self_closing:
             stack.append((tag, ok, default_ns, prefixes))
             stack_tags[tag] += 1
-    return meta, {_resolve_class(c, pkg) for c in comps}
+    return meta, {_resolve_class(c, pkg) for c in comps}, perms
 
 def _manifest_info(blob, warnings):
-    """Manifest -> (meta_keys, component 类名集)。
+    """Manifest -> (meta_keys, components, permissions, perms_known)。
 
     解析不了就退回字符串扫描找 meta-key（medium 证据），但组件
-    类名不认了——任意点分字符串凑 high 就是这么来的。退回时
-    给 warning，别静默。
+    类名不认了——任意点分字符串凑 high 就是这么来的。权限同理：
+    退回时 perms_known=False，diff 不许把「看不见」报成「删了」。
+    退回时给 warning，别静默。
     """
     if not blob:
-        return set(), set()
+        return set(), set(), set(), False
     parsed = _parse_axml(blob)
     if parsed is not None:
-        meta, comps, pool, broken, saw_el = parsed
+        meta, comps, perms, pool, broken, saw_el = parsed
         if broken:
             warnings.append(
                 "AndroidManifest.xml 结构畸形/不完整（无元素或 chunk 损坏），"
@@ -989,28 +1038,29 @@ def _manifest_info(blob, warnings):
                 # 只剩池子（元素全被截掉）key 还能捞；元素在但
                 # 位置/命名空间不合法时不许退回池子，不然塞个
                 # 假 service 再附个烂 chunk 就把 key 捞回来了
-                return pool, set()
-        return meta, comps
+                return pool, set(), set(), False
+        return meta, comps, perms, not broken
     if blob[:4] == b"\x03\x00\x08\x00":
         warnings.append(
             "AndroidManifest.xml 是畸形 AXML，解析失败，退回字符串扫描，"
             "meta-key 可能漏报、组件类名不计证据。malformed manifest")
-        return _strings(blob), set()
+        return _strings(blob), set(), set(), False
     # AAB 的 manifest（和 aapt2 --proto-format 的中间产物）是
     # protobuf XmlNode。明文 XML 以 < 开头，先分开再试 proto，
     # 免得 proto 里某个属性值带 < 和 manifest 字样被当明文抽。
     if not blob.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<"):
         proto = _parse_proto_manifest(blob)
         if proto is not None:
-            return proto
+            return proto[0], proto[1], proto[2], True
     text = blob.decode("utf-8", "replace")
     if text.lstrip("\ufeff \t\r\n").startswith("<") and "manifest" in text:
-        return _parse_plain_manifest(text)
+        meta, comps, perms = _parse_plain_manifest(text)
+        return meta, comps, perms, True
     warnings.append(
         "AndroidManifest.xml 无法解析（AXML/明文 XML/protobuf 都不是或已损坏），"
         "退回字符串扫描，meta-key 可能漏报、组件类名不计证据。"
         "unparseable manifest")
-    return _strings(blob), set()
+    return _strings(blob), set(), set(), False
 
 
 # abi -> (ELF class, e_machine)：arm64/x86_64/mips64 是 64 位，
@@ -1455,13 +1505,15 @@ def _collect(zf, sdks, st, depth):
                                 st["budget"], warnings)
             if blob is None:
                 continue
-            parsed = _dex_descriptors(blob)
+            parsed = _dex_descriptors(blob, st["want_domains"])
             if parsed is None:
                 warnings.append(
                     f"{name} 不是合法 dex（假文件/截断/加固壳），已忽略，"
                     f"其中 SDK 可能漏报。")
             else:
-                defined, referenced = parsed
+                defined, referenced = parsed[0], parsed[1]
+                if st["want_domains"]:
+                    st["domains"] |= parsed[2]
                 # 边扫边去重：一百个模块各放一份同样的类表，
                 # 全攒到最后再去重是白占内存
                 for d in defined:
@@ -1481,13 +1533,21 @@ def _collect(zf, sdks, st, depth):
                     warnings.append(
                         f"{name} 为空，meta-key/组件类名"
                         "无法检测，结果可能不完整。empty manifest")
-                mk, comps = _manifest_info(blob, warnings)
+                mk, comps, perms, perms_known = _manifest_info(blob, warnings)
                 st["meta_keys"] |= mk
                 st["components"] |= comps
+                st["permissions"] |= perms
+                if not perms_known:
+                    st["permissions_known"] = False
 
 
-def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
-    """扫一个 APK 或 AAB（靠内容认，不靠扩展名；xapk/apks 套娃也钻）。"""
+def scan_apk_detailed(apk_path: str | Path, sdks: list[dict],
+                      collect_domains: bool = False) -> ScanResult:
+    """扫一个 APK 或 AAB（靠内容认，不靠扩展名；xapk/apks 套娃也钻）。
+
+    collect_domains=True 时顺带扫 dex 字符串里写死的 URL 域名
+    （diff 用，普通 scan 不开，省得全字符串池白过一遍）。
+    """
     warnings = _Warnings()
     st = {
         "warnings": warnings,
@@ -1496,6 +1556,8 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
         "meta_keys": set(), "components": set(), "so_files": set(),
         "modules": set(), "budget": [0], "nested_budget": [0],
         "dex_seen": False, "manifest_seen": False,
+        "permissions": set(), "permissions_known": True,
+        "domains": set(), "want_domains": collect_domains,
     }
     with zipfile.ZipFile(apk_path) as zf:
         _collect(zf, sdks, st, depth=0)
@@ -1678,8 +1740,16 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict]) -> ScanResult:
             f"（{pkg_only}/{len(sdks)} 个）无法检测，结果可能不完整。")
 
     matches.sort(key=lambda m: (m.sdk["category"], m.sdk["id"]))
+    if collect_domains and len(st["domains"]) >= MAX_DOMAINS:
+        warnings.append(
+            f"写死域名超过 {MAX_DOMAINS} 个，已截断，域名 diff 可能不全。"
+            "domain list truncated")
     return ScanResult(matches=matches, warnings=warnings.finish(),
-                      unknown_prefixes=_unknown_prefixes(descriptors, sdks))
+                      unknown_prefixes=_unknown_prefixes(descriptors, sdks),
+                      permissions=sorted(st["permissions"]),
+                      permissions_known=st["permissions_known"]
+                      and st["manifest_seen"],
+                      domains=sorted(st["domains"]))
 
 def scan_apk(apk_path: str | Path, sdks: list[dict]) -> MatchList:
     """扫 APK 或 AAB 都行，靠内容认格式，不看扩展名。"""
@@ -1953,3 +2023,257 @@ def to_declaration(matches: list[Match], apk_name: str = "",
                  "使用目的与隐私政策链接，并按实际集成版本调整。")
     lines.append("")
     return "\n".join(lines)
+
+
+# ---- 版本 diff：新版偷偷加了什么 ----
+#
+# 更新一个 app，最想知道的不是它现在有什么，是这次更新多了什么：
+# 新塞的广告 SDK、新申请的定位权限、新连的域名。单包扫描答不了
+# 这个，两个包各扫一遍再对着看才行。申报表也一样：新版多了 SDK
+# 就得改申报，先知道多了哪个。
+
+# Android 危险权限（运行时要用户点头的那批）里最常被 SDK 带进来
+# 的几个。diff 里标出来，新增一个 RECORD_AUDIO 和新增一个
+# INTERNET 不是一回事。清单不求全，标了的是真敏感，没标的不
+# 代表没事。
+SENSITIVE_PERMISSIONS = {
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_BACKGROUND_LOCATION",
+    "android.permission.CAMERA",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.READ_CONTACTS",
+    "android.permission.WRITE_CONTACTS",
+    "android.permission.READ_CALL_LOG",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.READ_PHONE_NUMBERS",
+    "android.permission.READ_SMS",
+    "android.permission.SEND_SMS",
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+    "android.permission.READ_MEDIA_AUDIO",
+    "android.permission.BODY_SENSORS",
+    "android.permission.ACTIVITY_RECOGNITION",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.QUERY_ALL_PACKAGES",
+    "android.permission.GET_INSTALLED_APPS",
+}
+
+
+@dataclass
+class DiffResult:
+    """两个版本扫完对出来的差别。added/removed 是 Match 列表，
+    changed 是 (旧 Match, 新 Match)——同一个 SDK 置信度变了，
+    比如上版只有 meta-key 候选、这版包名实锤了。"""
+    old_name: str
+    new_name: str
+    added: list[Match] = field(default_factory=list)
+    removed: list[Match] = field(default_factory=list)
+    changed: list[tuple] = field(default_factory=list)
+    permissions_added: list[str] = field(default_factory=list)
+    permissions_removed: list[str] = field(default_factory=list)
+    # 任一包的 manifest 没解析出来时权限清单不可信，diff 输出
+    # 必须明说，免得把「看不见」读成「删了/没加」
+    permissions_known: bool = True
+    domains_added: list[str] = field(default_factory=list)
+    domains_removed: list[str] = field(default_factory=list)
+    # 新版确认 SDK（非 low 候选）带来的、旧版没有的数据类型，
+    # 和反过来的。申报表要改的就是这块。
+    new_data_types: list[str] = field(default_factory=list)
+    gone_data_types: list[str] = field(default_factory=list)
+    unknown_added: list[dict] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.added or self.removed or self.changed
+                    or self.permissions_added or self.permissions_removed
+                    or self.domains_added or self.domains_removed
+                    or self.unknown_added)
+
+
+def diff_apks(old_path: str | Path, new_path: str | Path,
+              sdks: list[dict]) -> DiffResult:
+    """扫两个包（APK/AAB 都行，可以混着比），对出 SDK/权限/域名差别。"""
+    old = scan_apk_detailed(old_path, sdks, collect_domains=True)
+    new = scan_apk_detailed(new_path, sdks, collect_domains=True)
+    old_by_id = {m.sdk["id"]: m for m in old.matches}
+    new_by_id = {m.sdk["id"]: m for m in new.matches}
+
+    def confirmed_types(result: ScanResult) -> set[str]:
+        return {t for m in result.matches if m.confidence != "low"
+                for t in m.sdk.get("data_types", [])}
+
+    old_unknown = {c["prefix"] for c in old.unknown_prefixes}
+    return DiffResult(
+        old_name=Path(old_path).name,
+        new_name=Path(new_path).name,
+        added=[new_by_id[i] for i in sorted(new_by_id.keys()
+                                            - old_by_id.keys())],
+        removed=[old_by_id[i] for i in sorted(old_by_id.keys()
+                                              - new_by_id.keys())],
+        changed=[(old_by_id[i], new_by_id[i])
+                 for i in sorted(old_by_id.keys() & new_by_id.keys())
+                 if old_by_id[i].confidence != new_by_id[i].confidence],
+        permissions_added=sorted(set(new.permissions)
+                                 - set(old.permissions)),
+        permissions_removed=sorted(set(old.permissions)
+                                   - set(new.permissions)),
+        permissions_known=old.permissions_known and new.permissions_known,
+        domains_added=sorted(set(new.domains) - set(old.domains)),
+        domains_removed=sorted(set(old.domains) - set(new.domains)),
+        new_data_types=sorted(confirmed_types(new)
+                              - confirmed_types(old)),
+        gone_data_types=sorted(confirmed_types(old)
+                               - confirmed_types(new)),
+        unknown_added=[c for c in new.unknown_prefixes
+                       if c["prefix"] not in old_unknown],
+        warnings=[f"旧版 {w}" for w in old.warnings]
+        + [f"新版 {w}" for w in new.warnings],
+    )
+
+
+def _diff_sdk_table(matches: list[Match]) -> list[str]:
+    lines = ["| SDK | Vendor / 厂商 | Category / 类别 | Confidence | "
+             "Evidence / 证据 | Data types / 数据类型 |",
+             "|---|---|---|---|---|---|"]
+    for m in matches:
+        s = m.sdk
+        lines.append("| {} | {} | {} | {} | {} | {} |".format(
+            _esc(f"{s['name_zh']} ({s['name_en']})"), _esc(s["vendor"]),
+            _esc(s["category"]), m.confidence,
+            _esc(", ".join(m.evidence)),
+            _esc(", ".join(s.get("data_types", [])))))
+    return lines
+
+
+def _diff_list_section(title: str, items: list[str],
+                       cap: int = 50) -> list[str]:
+    if not items:
+        return []
+    lines = [f"### {title}（{len(items)}）", ""]
+    for item in items[:cap]:
+        mark = " ⚠️敏感权限" if item in SENSITIVE_PERMISSIONS else ""
+        lines.append(f"- `{_esc(item)}`{mark}")
+    if len(items) > cap:
+        lines.append(f"- …等 {len(items)} 个，完整清单用 --format json 看")
+    lines.append("")
+    return lines
+
+
+def diff_to_markdown(diff: DiffResult) -> str:
+    lines = [f"## SDK diff: {_esc(diff.old_name)} -> {_esc(diff.new_name)}",
+             ""]
+    if not diff.has_changes:
+        lines += [
+            "两个包扫出来没区别。SDK、权限、dex 里写死的域名都一样。",
+            "",
+            "> 别高兴太早：混淆/加固/动态加载的 SDK、动态下发的域名，"
+            "这工具看不见。「没变化」是「没扫出变化」。",
+            "",
+        ]
+    else:
+        bits = []
+        if diff.added:
+            bits.append(f"多了 {len(diff.added)} 个 SDK")
+        if diff.removed:
+            bits.append(f"少了 {len(diff.removed)} 个 SDK")
+        if diff.permissions_added:
+            bits.append(f"多了 {len(diff.permissions_added)} 个权限")
+        if diff.permissions_removed:
+            bits.append(f"少了 {len(diff.permissions_removed)} 个权限")
+        if diff.domains_added:
+            bits.append(f"多了 {len(diff.domains_added)} 个写死域名")
+        if diff.domains_removed:
+            bits.append(f"少了 {len(diff.domains_removed)} 个写死域名")
+        lines += ["新版" + "、".join(bits) + "。", ""]
+        if diff.added:
+            lines += [f"### 新增 SDK（{len(diff.added)}）", ""]
+            lines += _diff_sdk_table(diff.added) + [""]
+            if any(m.confidence == "low" for m in diff.added):
+                lines += ["> low 的是共用 meta-key 候选，不一定真装了，"
+                          "别直接抄进申报表。", ""]
+        if diff.removed:
+            lines += [f"### 移除 SDK（{len(diff.removed)}）", ""]
+            lines += _diff_sdk_table(diff.removed) + [""]
+        if diff.changed:
+            lines += [f"### 置信度变化（{len(diff.changed)}）", ""]
+            for old_m, new_m in diff.changed:
+                lines.append(
+                    f"- {_esc(new_m.sdk['name_zh'])} "
+                    f"({_esc(new_m.sdk['name_en'])}): "
+                    f"{old_m.confidence} -> {new_m.confidence}"
+                    f"（新版证据：{_esc(', '.join(new_m.evidence))}）")
+            lines.append("")
+        if diff.new_data_types:
+            types = "、".join(
+                f"{t}（{DATA_TYPE_ZH[t]}）" if t in DATA_TYPE_ZH else t
+                for t in diff.new_data_types)
+            lines += [f"### 新增数据类型", "",
+                      f"新版确认的 SDK 多收集了：{_esc(types)}。"
+                      "申报表记得跟着改。", ""]
+        if diff.gone_data_types:
+            types = "、".join(
+                f"{t}（{DATA_TYPE_ZH[t]}）" if t in DATA_TYPE_ZH else t
+                for t in diff.gone_data_types)
+            lines += ["### 不再收集的数据类型", "",
+                      f"旧版有、新版确认 SDK 里没了：{_esc(types)}。", ""]
+        lines += _diff_list_section("新增权限", diff.permissions_added)
+        lines += _diff_list_section("移除权限", diff.permissions_removed)
+        lines += _diff_list_section("新增域名", diff.domains_added)
+        lines += _diff_list_section("移除域名", diff.domains_removed)
+        lines += _unknown_section(diff.unknown_added)
+    if not diff.permissions_known:
+        lines += ["> ⚠️ 有个包的 Manifest 没解析出来，权限清单不完整，"
+                  "权限 diff 可能漏报，别当结论。", ""]
+    lines += ["> 域名是 dex 字符串里写死的 URL 域名，不是抓包结果；"
+              "动态下发、拼接、加密的域名看不见。SDK 是指纹匹配，"
+              "申报前人工核对。", ""]
+    for w in diff.warnings:
+        lines.append(f"> ⚠️ {_esc(w)}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _match_dict(m: Match) -> dict:
+    return {
+        "id": m.sdk["id"],
+        "name_zh": m.sdk["name_zh"],
+        "name_en": m.sdk["name_en"],
+        "vendor": m.sdk["vendor"],
+        "category": m.sdk["category"],
+        "confidence": m.confidence,
+        "evidence": m.evidence,
+        "data_types": m.sdk.get("data_types", []),
+    }
+
+
+def diff_to_json(diff: DiffResult) -> str:
+    out = {
+        "old": diff.old_name,
+        "new": diff.new_name,
+        "has_changes": diff.has_changes,
+        "added_sdks": [_match_dict(m) for m in diff.added],
+        "removed_sdks": [_match_dict(m) for m in diff.removed],
+        "confidence_changed": [
+            {"id": new_m.sdk["id"],
+             "from": old_m.confidence, "to": new_m.confidence}
+            for old_m, new_m in diff.changed],
+        "permissions_added": diff.permissions_added,
+        "permissions_removed": diff.permissions_removed,
+        "permissions_known": diff.permissions_known,
+        "sensitive_permissions_added": [
+            p for p in diff.permissions_added
+            if p in SENSITIVE_PERMISSIONS],
+        "domains_added": diff.domains_added,
+        "domains_removed": diff.domains_removed,
+        "new_data_types": diff.new_data_types,
+        "gone_data_types": diff.gone_data_types,
+        "unknown_prefixes_added": diff.unknown_added,
+        "warnings": diff.warnings,
+    }
+    return json.dumps(_clean(out), ensure_ascii=False, indent=2)

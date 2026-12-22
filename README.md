@@ -8,6 +8,8 @@ app 上架又被拒了。
 
 所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。
 
+还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
+
 不想装东西的话浏览器版在这，文件不上传，本地扫：
 
 https://nocoe-ohayo.github.io/cn-sdk-atlas/
@@ -78,6 +80,42 @@ matches = scan_apk("app.apk", load_dataset())  # .aab 也行，scan_aab 是别�
 print(to_markdown(matches, "app.apk"))
 ```
 
+## 两个版本对着看：diff
+
+```bash
+cn-sdk-atlas diff app-v1.apk app-v2.apk
+cn-sdk-atlas diff app-v1.apk app-v2.apk --format json
+cn-sdk-atlas diff old.aab new.apk --fail-on-change   # CI 用，有变化 exit 1
+```
+
+apk/aab 可以混着比。比四样：SDK 新增/移除/置信度变化、权限新增/移除（定位、相机、录音这种敏感权限会标出来）、dex 字符串里写死的 URL 域名新增/移除、还有新版 SDK 多收集了哪几类数据。数据集里没有但新版成片出现的包前缀也会报。真输出，拿两个测试包跑的（旧版只有友盟统计，新版塞了穿山甲）：
+
+```markdown
+## SDK diff: app-v1.apk -> app-v2.apk
+
+新版多了 1 个 SDK、多了 1 个权限、多了 1 个写死域名。
+
+### 新增 SDK（1）
+
+| SDK | Vendor / 厂商 | Category / 类别 | Confidence | Evidence / 证据 | Data types / 数据类型 |
+|---|---|---|---|---|---|
+| 穿山甲 (Pangle / CSJ Ads) | 字节跳动 | ads | high | package:com.bytedance.sdk.openadsdk | device_id, ad_id, location, app_list |
+
+### 新增数据类型
+
+新版确认的 SDK 多收集了：ad_id（广告标识信息）、app_list（应用列表信息）、location（位置信息）。申报表记得跟着改。
+
+### 新增权限（1）
+
+- `android.permission.ACCESS_FINE_LOCATION` ⚠️敏感权限
+
+### 新增域名（1）
+
+- `ads.example.cn`
+```
+
+丑话一样说前面：域名只是 dex 里写死的字符串，不是抓包。动态下发、拼出来、加密的域名它看不见。权限只认 Manifest 里正经挂在根元素底下的 `uses-permission`，manifest 解析不了的时候它会明说权限清单不完整，不会把「看不见」报成「删了」。两个包扫出来没区别，它也只敢说没扫出区别——混淆和动态加载的它本来就瞎，见下面。
+
 ## 先把丑话说前面
 
 指纹是我从各家公开接入文档里一条条抠的。文档会过期，包名会改版。所以扫到 = 大概率在里面，不是证据。没扫到也不等于没接。
@@ -135,7 +173,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 154 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 168 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
