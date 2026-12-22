@@ -256,9 +256,10 @@ class ScanResult:
     # 过一遍不便宜），普通 scan 不填。动态下发/拼出来的域名
     # 这里看不见，它不是抓包。
     domains: list[str] = field(default_factory=list)
-    # 扫的是啥："apk"（含 aab/套娃）还是 "lockfile"（iOS 依赖
-    # 清单，含扫目录合并多份清单）。输出措辞和 diff 的权限口径
-    # 靠它分，清单里没有权限信息不等于没申请权限。
+    # 扫的是啥："apk"（含 aab/套娃）、"lockfile"（依赖清单，
+    # 含扫目录合并多份清单）还是 "archive"（本地 aar/jar
+    # 本体）。输出措辞和 diff 的权限口径靠它分，清单里没有
+    # 权限信息不等于没申请权限。
     kind: str = "apk"
 
 
@@ -1612,53 +1613,14 @@ def _collect(zf, sdks, st, depth):
                     st["permissions_known"] = False
 
 
-def scan_apk_detailed(apk_path: str | Path, sdks: list[dict],
-                      collect_domains: bool = False) -> ScanResult:
-    """扫一个 APK 或 AAB（靠内容认，不靠扩展名；xapk/apks 套娃也钻）。
-
-    collect_domains=True 时顺带扫 dex 字符串里写死的 URL 域名
-    （diff 用，普通 scan 不开，省得全字符串池白过一遍）。
-    """
-    warnings = _Warnings()
-    st = {
-        "warnings": warnings,
-        "defined": [], "defined_set": set(),
-        "referenced": [], "referenced_set": set(),
-        "meta_keys": set(), "components": set(), "so_files": set(),
-        "modules": set(), "budget": [0], "nested_budget": [0],
-        "dex_seen": False, "manifest_seen": False,
-        "permissions": set(), "permissions_known": True,
-        "domains": set(), "want_domains": collect_domains,
-    }
-    with zipfile.ZipFile(apk_path) as zf:
-        _collect(zf, sdks, st, depth=0)
-
-    descriptors = st["defined"]
-    referenced = st["referenced"]
-    meta_keys, components, so_files = \
-        st["meta_keys"], st["components"], st["so_files"]
-
-    # 没 dex / 没 manifest 以前全是静默「未检测到」，拿着空清单
-    # 去申报最坑。缺啥喊啥。
-    if st["modules"] - {"base"}:
-        # 功能模块里的 SDK 一样要申报，扫是扫了，提醒一句它在里面
-        mods = sorted(st["modules"])
-        shown = ", ".join(mods[:10])
-        if len(mods) > 10:
-            shown += f" 等 {len(mods)} 个"
-        warnings.append(
-            "AAB 含 {} 个模块（{}），动态功能模块里的 SDK 已一并扫描，"
-            "申报时别漏。aab modules scanned: {}".format(
-                len(mods), shown, shown))
-    if not st["dex_seen"]:
-        warnings.append(
-            "未找到 classes*.dex：包名指纹无法检测，结果可能不完整"
-            "（无 dex 的 split 包/加固壳都会这样）。no dex found")
-    if not st["manifest_seen"]:
-        warnings.append(
-            "未找到 AndroidManifest.xml：meta-key/组件类名无法检测，"
-            "结果可能不完整。no manifest found")
-
+def _build_matches(sdks, descriptors, referenced, meta_keys,
+                   components, so_files) -> list[Match]:
+    """证据集 -> Match 列表。APK/AAB 和本地 aar/jar 共用：
+    包名实锤、引用降级、.so/meta、共用 meta-key 消歧，
+    口径只有一份，两个入口别各写各的。descriptors 是真
+    定义的类（dex class_defs / jar 里的 .class），
+    referenced 是只被引用的类型（aar/jar 没有这一层，
+    传空）。"""
     # 包名命中按前两段分桶：以前 ~90 条前缀 × 全部类逐个扫，
     # 大 dex 直接秒级。桶里通常没几个类。定义和引用各一份桶。
     def bucketize(descs):
@@ -1788,6 +1750,59 @@ def scan_apk_detailed(apk_path: str | Path, sdks: list[dict],
             m.evidence.append(
                 f"meta-shared:{','.join(sorted(hit_keys(m)))} "
                 f"(ambiguous, also matches {', '.join(others)})")
+
+    return matches
+
+
+def scan_apk_detailed(apk_path: str | Path, sdks: list[dict],
+                      collect_domains: bool = False) -> ScanResult:
+    """扫一个 APK 或 AAB（靠内容认，不靠扩展名；xapk/apks 套娃也钻）。
+
+    collect_domains=True 时顺带扫 dex 字符串里写死的 URL 域名
+    （diff 用，普通 scan 不开，省得全字符串池白过一遍）。
+    """
+    warnings = _Warnings()
+    st = {
+        "warnings": warnings,
+        "defined": [], "defined_set": set(),
+        "referenced": [], "referenced_set": set(),
+        "meta_keys": set(), "components": set(), "so_files": set(),
+        "modules": set(), "budget": [0], "nested_budget": [0],
+        "dex_seen": False, "manifest_seen": False,
+        "permissions": set(), "permissions_known": True,
+        "domains": set(), "want_domains": collect_domains,
+    }
+    with zipfile.ZipFile(apk_path) as zf:
+        _collect(zf, sdks, st, depth=0)
+
+    descriptors = st["defined"]
+    referenced = st["referenced"]
+    meta_keys, components, so_files = \
+        st["meta_keys"], st["components"], st["so_files"]
+
+    # 没 dex / 没 manifest 以前全是静默「未检测到」，拿着空清单
+    # 去申报最坑。缺啥喊啥。
+    if st["modules"] - {"base"}:
+        # 功能模块里的 SDK 一样要申报，扫是扫了，提醒一句它在里面
+        mods = sorted(st["modules"])
+        shown = ", ".join(mods[:10])
+        if len(mods) > 10:
+            shown += f" 等 {len(mods)} 个"
+        warnings.append(
+            "AAB 含 {} 个模块（{}），动态功能模块里的 SDK 已一并扫描，"
+            "申报时别漏。aab modules scanned: {}".format(
+                len(mods), shown, shown))
+    if not st["dex_seen"]:
+        warnings.append(
+            "未找到 classes*.dex：包名指纹无法检测，结果可能不完整"
+            "（无 dex 的 split 包/加固壳都会这样）。no dex found")
+    if not st["manifest_seen"]:
+        warnings.append(
+            "未找到 AndroidManifest.xml：meta-key/组件类名无法检测，"
+            "结果可能不完整。no manifest found")
+
+    matches = _build_matches(sdks, descriptors, referenced,
+                             meta_keys, components, so_files)
 
     # ---- 混淆警告 ----
     # 一批 SDK 只有包名指纹，R8 混淆后整片漏报且以前一声不吭，
@@ -1925,6 +1940,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
                 "手动拖进工程的本地库（.xcframework/.aar/.jar）、本地路径依赖"
                 "都不在清单里，申报前请结合工程核对。")
+        elif source_kind == "archive":
+            lines.append(
+                "> 注意：这个 aar/jar 里没匹配到已知 SDK 指纹，不等于它"
+                "干净——类名混淆/relocate 过、或 SDK 藏在 assets 动态"
+                "加载的载荷里，都会漏报，申报前请结合厂商文档核对。")
         else:
             lines.append(
                 "> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
@@ -1963,6 +1983,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
             lines.append(
                 "> 依赖清单证明解析到了这个版本，不证明它链进了上架的 "
                 "包——测试、其他平台、其他 flavor 的依赖也在清单里，"
+                "申报前确认它真在出货的包里。")
+        if source_kind == "archive":
+            lines.append(
+                "> 这是扫 aar/jar 本体的结果：它证明这个库文件里有这些 "
+                "SDK，不证明你的 app 真的引用了它、或引用的是这一份，"
                 "申报前确认它真在出货的包里。")
         if any(m.sdk["id"] in allowed for m in matches):
             lines.append(
@@ -2157,6 +2182,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
             lines.append("> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
                          "手动拖进工程的本地库（.xcframework/.aar/.jar）、本地路径依赖"
                          "都不在清单里，申报前请结合工程核对。")
+        elif source_kind == "archive":
+            lines.append("> 注意：这个 aar/jar 里没匹配到已知 SDK 指纹，不等于它"
+                         "干净——类名混淆/relocate 过都会漏报，申报前请结合"
+                         "厂商文档核对。")
         else:
             lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
                          "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
@@ -2193,6 +2222,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         lines.append("> 本表来自依赖清单：清单证明解析到了这个版本，不证明它"
                      "链进了上架的 target，测试/其他平台 target 的依赖请剔除"
                      "后再申报。")
+    if source_kind == "archive" and confirmed:
+        lines.append("> 本表来自扫 aar/jar 本体：它证明库文件里有这些 SDK，"
+                     "不证明 app 真的引用了这一份，申报前确认它真在"
+                     "出货的包里。")
     if any(m.sdk.get("privacy_url") and m.sdk.get("privacy_url_scope", "portal") != "sdk"
            for m in confirmed):
         lines.append("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
@@ -2280,8 +2313,9 @@ class DiffResult:
 def diff_apks(old_path: str | Path, new_path: str | Path,
               sdks: list[dict]) -> DiffResult:
     """扫两边对出 SDK/权限/域名差别。APK/AAB 可以混着比，
-    iOS 依赖清单（Podfile.lock 那类，含目录）也能比——清单
-    没有权限/域名信息，那两块自动标不可信，不装作没变化。"""
+    依赖清单（Podfile.lock 那类，含目录）和本地 aar/jar
+    也能比——清单没有权限/域名信息，那两块自动标不可信，
+    不装作没变化；aar 对 aar 的权限能比（manifest 都在）。"""
     # ios.py 顶层 import 本模块，这里延迟 import 躲循环
     from .ios import scan_any_detailed
     old = scan_any_detailed(old_path, sdks, collect_domains=True)
@@ -2310,12 +2344,15 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
                      and old_by_id[i].version != new_by_id[i].version)],
         permissions_added=sorted(set(new.permissions)
                                  - set(old.permissions))
-        if old.kind == new.kind == "apk" else [],
+        if old.kind == new.kind
+        and old.kind in ("apk", "archive") else [],
         permissions_removed=sorted(set(old.permissions)
                                    - set(new.permissions))
-        if old.kind == new.kind == "apk" else [],
+        if old.kind == new.kind
+        and old.kind in ("apk", "archive") else [],
         permissions_known=old.permissions_known and new.permissions_known
-        and old.kind == new.kind == "apk",
+        and old.kind == new.kind
+        and old.kind in ("apk", "archive"),
         domains_added=sorted(set(new.domains) - set(old.domains)),
         domains_removed=sorted(set(old.domains) - set(new.domains)),
         new_data_types=sorted(confirmed_types(new)

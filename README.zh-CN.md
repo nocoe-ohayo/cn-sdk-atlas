@@ -3,7 +3,9 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
-0.9.0 新加的在主 README 里：Android 依赖清单扫描，
+0.10.0 新加的在主 README 里：本地 `.aar`/`.jar` 本体扫描，
+厂商官网下载丢进 `libs/` 的那种打开看类包名/manifest/.so/
+坐标，扫工程目录时跟依赖清单合并。0.9.0 的
 `gradle.lockfile` / `build.gradle(.kts)` /
 `libs.versions.toml` / `pom.xml` 丢给 `scan` 就行，
 目录合并扫（跨端工程连 iOS 清单一起），申报表、SARIF、

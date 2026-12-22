@@ -388,8 +388,14 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                       collect_domains: bool = False) -> ScanResult:
     """scan 的统一入口：目录就合并扫里面的依赖清单（iOS 的
     Podfile.lock 那套 + Android 的 gradle.lockfile /
-    build.gradle / libs.versions.toml / pom.xml，跨端工程
-    一次扫完），清单文件扫清单，其余按 APK/AAB 扫。"""
+    build.gradle / libs.versions.toml / pom.xml）再加上
+    本地 .aar/.jar 本体（libs/ 里躺着的那批，清单里只有
+    文件名认不出，打开看才知道），跨端工程一次扫完；
+    清单文件扫清单，aar/jar 扫本体，其余按 APK/AAB 扫。"""
+    from .archive import (MAX_ARCHIVES_IN_DIR, archive_kind,
+                          find_archives, merge_results,
+                          scan_archive_detailed)
+    from .archive import _sniff_kind as _archive_sniff
     from .detector import scan_apk_detailed
     from .gradle import (_DepCollector, _gradle_properties,
                          _parse_build_gradle, _read_dep_file,
@@ -402,47 +408,83 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
     if p.is_dir():
         ios_files = find_lockfiles(p)
         dep_files = find_dep_files(p)
-        if not ios_files and not dep_files:
+        archives = find_archives(p)
+        if not ios_files and not dep_files and not archives:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
                 "Cartfile.resolved / gradle.lockfile / "
-                "build.gradle / libs.versions.toml / pom.xml)")
-        col = _Collector(sdks)
-        if len(ios_files) > MAX_LOCKFILES_IN_DIR:
-            col.warnings.append(
-                f"目录里找到 {len(ios_files)} 份 iOS 清单，只扫前 "
-                f"{MAX_LOCKFILES_IN_DIR} 份，结果可能不完整。")
-            ios_files = ios_files[:MAX_LOCKFILES_IN_DIR]
-        for f in ios_files:
-            _PARSERS[f.name](_read_lockfile(f), col, f.name)
-        if not dep_files:
-            return col.result()
-        dep_col = _DepCollector(sdks)
-        # 两边共用一个 collector，证据/版本合并口径一致
-        dep_col.inner = col
-        if len(dep_files) > MAX_DEP_FILES_IN_DIR:
-            col.warnings.append(
-                f"目录里找到 {len(dep_files)} 份 Android 依赖文件，"
-                f"只扫前 {MAX_DEP_FILES_IN_DIR} 份，结果可能不完整。")
-            dep_files = dep_files[:MAX_DEP_FILES_IN_DIR]
-        has_catalog = any(f.name == "libs.versions.toml"
-                          for f in dep_files)
-        for f in dep_files:
-            text = _read_dep_file(f)
-            if f.name in ("build.gradle", "build.gradle.kts"):
-                # 变量可能在工程根的 gradle.properties 里，
-                # 也可能在模块自己的，先根后模块
-                variables = _gradle_properties(p)
-                variables.update(_gradle_properties(f.parent))
-                _parse_build_gradle(
-                    text, dep_col, f.name, variables,
-                    count_catalog_refs=not has_catalog)
+                "build.gradle / libs.versions.toml / pom.xml / "
+                "local .aar/.jar)")
+        result = None
+        if ios_files or dep_files:
+            col = _Collector(sdks)
+            if len(ios_files) > MAX_LOCKFILES_IN_DIR:
+                col.warnings.append(
+                    f"目录里找到 {len(ios_files)} 份 iOS 清单，只扫前 "
+                    f"{MAX_LOCKFILES_IN_DIR} 份，结果可能不完整。")
+                ios_files = ios_files[:MAX_LOCKFILES_IN_DIR]
+            for f in ios_files:
+                _PARSERS[f.name](_read_lockfile(f), col, f.name)
+            if dep_files:
+                dep_col = _DepCollector(sdks)
+                # 两边共用一个 collector，证据/版本合并口径一致
+                dep_col.inner = col
+                if len(dep_files) > MAX_DEP_FILES_IN_DIR:
+                    col.warnings.append(
+                        f"目录里找到 {len(dep_files)} 份 Android 依赖文件，"
+                        f"只扫前 {MAX_DEP_FILES_IN_DIR} 份，结果可能不完整。")
+                    dep_files = dep_files[:MAX_DEP_FILES_IN_DIR]
+                has_catalog = any(f.name == "libs.versions.toml"
+                                  for f in dep_files)
+                for f in dep_files:
+                    text = _read_dep_file(f)
+                    if f.name in ("build.gradle", "build.gradle.kts"):
+                        # 变量可能在工程根的 gradle.properties 里，
+                        # 也可能在模块自己的，先根后模块
+                        variables = _gradle_properties(p)
+                        variables.update(_gradle_properties(f.parent))
+                        _parse_build_gradle(
+                            text, dep_col, f.name, variables,
+                            count_catalog_refs=not has_catalog)
+                    else:
+                        _DEP_PARSERS[f.name](text, dep_col, f.name)
+                result = dep_col.result()
             else:
-                _DEP_PARSERS[f.name](text, dep_col, f.name)
-        return dep_col.result()
+                result = col.result()
+        if archives:
+            if len(archives) > MAX_ARCHIVES_IN_DIR:
+                warn = (f"目录里找到 {len(archives)} 个本地 aar/jar，"
+                        f"只扫前 {MAX_ARCHIVES_IN_DIR} 个，"
+                        "结果可能不完整。")
+                archives = archives[:MAX_ARCHIVES_IN_DIR]
+            else:
+                warn = None
+            for f in archives:
+                try:
+                    arc = scan_archive_detailed(f, sdks)
+                except Exception as e:
+                    # 一个坏 aar 不该让整目录扫描全军覆没，
+                    # 但也不能一声不吭装扫过了
+                    arc = ScanResult(
+                        matches=[],
+                        warnings=[f"{f.name} 扫不了已跳过：{e}"],
+                        permissions_known=False, kind="archive")
+                # 证据里带上文件名，目录里好几个 aar 时
+                # 知道哪个 SDK 是从哪个文件里扫出来的
+                for m in arc.matches:
+                    m.evidence = [f"{ev} ({f.name})"
+                                  if not ev.startswith("meta-shared:")
+                                  else ev for ev in m.evidence]
+                result = arc if result is None \
+                    else merge_results(result, arc)
+            if warn:
+                result.warnings.append(warn)
+        return result
     if lockfile_kind(p) or _sniff_kind(p):
         return scan_lockfile_detailed(p, sdks)
     if dep_file_kind(p) or _dep_sniff(p):
         return scan_dep_file_detailed(p, sdks)
+    if archive_kind(p) or _archive_sniff(p):
+        return scan_archive_detailed(p, sdks)
     return scan_apk_detailed(p, sdks, collect_domains=collect_domains)

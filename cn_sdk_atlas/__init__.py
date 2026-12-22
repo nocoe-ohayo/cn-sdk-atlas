@@ -1,5 +1,5 @@
 """cn-sdk-atlas: an open fingerprint dataset of Chinese SDKs
-(Android APK/AAB + iOS/Android dependency files)."""
+(Android APK/AAB + iOS/Android dependency files + local aar/jar)."""
 
 from .detector import (
     DiffResult, Match, ScanResult, diff_apks, diff_to_json,
@@ -8,6 +8,10 @@ from .detector import (
     to_declaration, to_declaration_csv, to_declaration_tsv,
     to_json, to_markdown, unknown_issue_body,
     unknown_issue_url,
+)
+from .archive import (
+    archive_kind, find_archives, scan_archive,
+    scan_archive_detailed,
 )
 from .gradle import (
     dep_file_kind, find_dep_files, scan_dep_file,
@@ -20,7 +24,7 @@ from .ios import (
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -28,6 +32,8 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "find_lockfiles", "lockfile_kind",
            "scan_dep_file", "scan_dep_file_detailed",
            "find_dep_files", "dep_file_kind",
+           "scan_archive", "scan_archive_detailed",
+           "find_archives", "archive_kind",
            "diff_apks", "diff_to_markdown",
            "diff_to_json", "to_markdown", "to_json",
            "to_declaration", "to_declaration_csv",

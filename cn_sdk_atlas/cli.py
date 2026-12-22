@@ -9,7 +9,8 @@
     python -m cn_sdk_atlas scan Podfile.lock        # iOS 依赖清单也行
     python -m cn_sdk_atlas scan gradle.lockfile     # Android 依赖也行
     python -m cn_sdk_atlas scan app/build.gradle    # build.gradle(.kts)/libs.versions.toml/pom.xml 都行
-    python -m cn_sdk_atlas scan my-app/             # 目录：合并扫里面的清单
+    python -m cn_sdk_atlas scan libs/jpush.aar      # 本地 aar/jar 本体也行
+    python -m cn_sdk_atlas scan my-app/             # 目录：清单+本地 aar/jar 合并扫
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
@@ -33,6 +34,7 @@ from .detector import (
     to_declaration, to_declaration_csv, to_declaration_tsv,
     to_json, to_markdown,
 )
+from .archive import find_archives
 from .gradle import find_dep_files
 from .ios import find_lockfiles, scan_any_detailed
 from .sarif import to_sarif
@@ -83,9 +85,10 @@ def _parse_allow(args, sdks) -> set[str] | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cn-sdk-atlas",
-        description="Detect Chinese third-party SDKs inside an APK/AAB "
-        "or a dependency file (iOS lockfiles, Gradle/Maven). "
-        "检测 APK/AAB 或依赖清单里集成的国产第三方 SDK。",
+        description="Detect Chinese third-party SDKs inside an APK/AAB, "
+        "a dependency file (iOS lockfiles, Gradle/Maven) or a local "
+        ".aar/.jar. 检测 APK/AAB、依赖清单或本地 aar/jar 里集成的"
+        "国产第三方 SDK。",
     )
     parser.add_argument("--version", action="version",
                         version=f"cn-sdk-atlas {__version__}")
@@ -94,12 +97,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_scan = sub.add_parser(
-        "scan", help="scan an APK/AAB or dependency file "
+        "scan", help="scan an APK/AAB, dependency file "
                      "(Podfile.lock/Package.resolved/Cartfile.resolved, "
                      "gradle.lockfile/build.gradle/libs.versions.toml/"
-                     "pom.xml, or a directory containing them)")
+                     "pom.xml), local .aar/.jar, or a directory "
+                     "containing them")
     p_scan.add_argument("apk", help="path to .apk/.aab, dependency file, "
-                                    "or directory with dependency files")
+                                    ".aar/.jar, or directory with "
+                                    "dependency files / local archives")
     p_scan.add_argument("--format",
                         choices=["markdown", "json", "declaration",
                                  "csv", "tsv", "sarif"],
@@ -119,7 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     _add_allow_args(p_scan)
 
     p_diff = sub.add_parser(
-        "diff", help="compare two APK/AAB versions: SDK/permission/domain changes "
+        "diff", help="compare two APK/AAB/archive versions: "
+                     "SDK/permission/domain changes "
                      "(比两个版本多了什么 SDK、权限、写死域名)")
     p_diff.add_argument("old", help="path to old .apk/.aab or dependency file/dir")
     p_diff.add_argument("new", help="path to new .apk/.aab or dependency file/dir")
@@ -138,7 +144,8 @@ def main(argv: list[str] | None = None) -> int:
         "sbom", help="export detected SDKs as an SBOM "
                      "(CycloneDX 1.5 / SPDX 2.3 JSON; 导出 SBOM)")
     p_sbom.add_argument("apk", help="path to .apk/.aab, dependency file, "
-                                    "or directory with dependency files")
+                                    ".aar/.jar, or directory with "
+                                    "dependency files / local archives")
     p_sbom.add_argument("--format", choices=["cyclonedx", "spdx"],
                         default="cyclonedx")
     p_sbom.add_argument("-o", "--output",
@@ -225,7 +232,8 @@ def _input_files(path: Path) -> list[Path]:
     """输入是目录时，真正被读的是里面的清单文件，-o 保护
     名单得把它们展开，不然 -o 写回 Podfile.lock 没人拦。"""
     if path.is_dir():
-        return [path] + find_lockfiles(path) + find_dep_files(path)
+        return [path] + find_lockfiles(path) + find_dep_files(path) \
+            + find_archives(path)
     return [path]
 
 

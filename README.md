@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。两个都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -30,7 +30,8 @@ cn-sdk-atlas scan your-app.apk
 cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.resolved 也行
 cn-sdk-atlas scan gradle.lockfile  # Android 依赖，build.gradle/libs.versions.toml/pom.xml 也行
-cn-sdk-atlas scan my-app/        # 丢目录，里面的清单合并扫，跨端工程一次扫完
+cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内容认
+cn-sdk-atlas scan my-app/        # 丢目录，清单和 libs 里的 aar/jar 合并扫，跨端工程一次扫完
 cn-sdk-atlas --version
 ```
 
@@ -145,7 +146,7 @@ cn-sdk-atlas sbom app.apk -o sbom.json           # 写文件
 
 每个检出的 SDK 是一个 component / package：名称、厂商、purl（`pkg:generic/cn-sdk-atlas/<id>` 这种自家标识，不冒充 Maven 坐标）、置信度和证据（CycloneDX 放 properties，SPDX 放 annotations）。low 候选也进，但标着 low。数据集里没有的未知包前缀不进 components，连是谁都不知道，造一个出来是撒谎，只记在 metadata 里。没检出就输出合法的空 SBOM，exit 0，不报错，CI 里存档不用特判。
 
-版本字段看来源。apk 指纹扫不出确切版本，就不写，编一个进去下游拿假版本对 CVE，比没有更糟。依赖清单扫的带真版本（锁文件里解析到的、build.gradle 里声明的），SBOM 里就正经写上。Dependency-Track 那类工具吃这份 SBOM 没问题，但它本质还是指纹匹配的结果，不是构建系统给的依赖清单，别当实锤用。当库用就是 `to_cyclonedx(matches, "app.apk")` / `to_spdx(...)`。
+版本字段看来源。apk 指纹扫不出确切版本，就不写，编一个进去下游拿假版本对 CVE，比没有更糟。依赖清单扫的带真版本（锁文件里解析到的、build.gradle 里声明的），aar/jar 本体里 `pom.properties` 坐标和 `MANIFEST.MF` 写明的版本也算，SBOM 里就正经写上。Dependency-Track 那类工具吃这份 SBOM 没问题，但它本质还是指纹匹配的结果，不是构建系统给的依赖清单，别当实锤用。当库用就是 `to_cyclonedx(matches, "app.apk")` / `to_spdx(...)`。
 
 ## 喂给 code scanning：sarif
 
@@ -195,9 +196,42 @@ cn-sdk-atlas diff old/gradle.lockfile new/gradle.lockfile  # 版本升了也报
 
 证据长这样：`gradle:cn.jiguang.sdk:jpush@5.2.0`，带版本，申报表/SARIF/SBOM/allow 全走同一套。坐标怎么认 SDK 两条路。一条是手攒的精确坐标表，50 个坐标、22 个 SDK，照各家公开接入文档写的（友盟 `com.umeng.umsdk:push`、穿山甲 `com.pangle.cn:ads-sdk-pro`、高德合包 `3dmap-location-search` 一个坐标报地图+定位两个，这种坐标和包名对不上的只能靠它，在 `cn_sdk_atlas/gradle.py` 里）。另一条是 groupId 本身就是 SDK 的包名前缀、或在它底下，`com.tencent.bugly:crashreport`、`com.huawei.hms:push` 这种，厂商自己的命名空间，不用另攒。没把握的坐标宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
 
-丑话照样说。第一，`build.gradle` 和 catalog、pom 是声明不是解析结果，版本可能被冲突解决、`resolutionStrategy` 改掉，证据里写的是声明的那个；要确切版本扫 `gradle.lockfile`，动态版本（`+`、`latest.release`、区间）它会明说没确切版本号，不编。第二，构建期用的不算集成：`buildscript` 的 classpath、kapt/ksp、compileOnly（不打包）、BOM、gradle 插件，全跳过，注释掉的依赖也不算。`testImplementation`/`debugImplementation` 里声明的照样报，但只给 medium 并标着 test/debug——它不进上架包，申报时剔掉，藏起来反而容易漏看。第三，本地 aar/jar（`implementation files('libs/xxx.aar')`、flatDir）清单里只有文件名，认不出来，扫不到，跟 iOS 手动拖 xcframework 一个道理。还有共用基础库：`JCore`、个推 `gtc`、友盟 `asms`/`utdid` 分不清接的是哪个，不映射；友盟 `common` 本身带统计，单独出现只报 medium 候选，跟 iOS 的 `UMCommon` 一个待遇。mediation adapter（`mediation-gdt-adapter` 那种）只是适配层，没配对应 SDK 不算装了，不报。`libs.xxx` 这种 catalog 引用单扫一个 `build.gradle` 解析不出来，它会警告；扫整个工程目录，catalog 会一起带上。清单坏了直接报错 exit 2，不静默给你空结果。
+丑话照样说。第一，`build.gradle` 和 catalog、pom 是声明不是解析结果，版本可能被冲突解决、`resolutionStrategy` 改掉，证据里写的是声明的那个；要确切版本扫 `gradle.lockfile`，动态版本（`+`、`latest.release`、区间）它会明说没确切版本号，不编。第二，构建期用的不算集成：`buildscript` 的 classpath、kapt/ksp、compileOnly（不打包）、BOM、gradle 插件，全跳过，注释掉的依赖也不算。`testImplementation`/`debugImplementation` 里声明的照样报，但只给 medium 并标着 test/debug——它不进上架包，申报时剔掉，藏起来反而容易漏看。第三，本地 aar/jar（`implementation files('libs/xxx.aar')`、flatDir）清单里只有文件名，光扫清单认不出来——但本体能扫，下一节。扫整个工程目录时 `libs/` 里的 aar/jar 会自动跟清单合并。iOS 手动拖的 xcframework 还是扫不到。还有共用基础库：`JCore`、个推 `gtc`、友盟 `asms`/`utdid` 分不清接的是哪个，不映射；友盟 `common` 本身带统计，单独出现只报 medium 候选，跟 iOS 的 `UMCommon` 一个待遇。mediation adapter（`mediation-gdt-adapter` 那种）只是适配层，没配对应 SDK 不算装了，不报。`libs.xxx` 这种 catalog 引用单扫一个 `build.gradle` 解析不出来，它会警告；扫整个工程目录，catalog 会一起带上。清单坏了直接报错 exit 2，不静默给你空结果。
 
 当库用是 `scan_dep_file("gradle.lockfile", load_dataset())`。
+
+## 本地 aar/jar：打开本体扫
+
+厂商官网下载 SDK，解压，aar 丢进 `app/libs/`，`implementation files(...)` 一行。这条路清单里只有文件名，上一节扫不到，申报时最容易漏的也是它们。所以本体直接打开扫：
+
+```bash
+cn-sdk-atlas scan app/libs/jpush-5.2.0.aar
+cn-sdk-atlas scan app/libs/bugly.jar
+cn-sdk-atlas scan app/libs/              # 目录里全是 aar/jar 也行
+cn-sdk-atlas scan my-app/                # 工程目录：清单 + libs 里的 aar/jar 合并
+cn-sdk-atlas scan app/libs/jpush.aar --format declaration
+cn-sdk-atlas diff libs/old.aar libs/new.aar   # 换版本前对一遍，权限变化也报
+```
+
+认法跟 apk 一套口径。`.class` 条目路径就是包名，jar 里真躺着 `cn/jpush/android/` 底下的类文件，跟 dex 里定义了类一个硬度，high。但验 class 文件魔数和版本号，空文件改个名塞进去不算。aar 的 `classes.jar`、`libs/*.jar` 钻进去扫，jar 套 jar 也钻一层。aar 的 manifest 是明文 XML，meta-data、组件类名、权限照读；`jni/<abi>/*.so` 验 ELF 头，假 .so 不算。`META-INF/maven/**/pom.properties` 是 Maven 打包留的坐标，照 Gradle 那张坐标表认，带确切版本——类名被 relocate 过的 jar，这可能是唯一线索。`MANIFEST.MF` 的 `Implementation-Version` 只在全包只确认一个 SDK 时才当它的版本，两个 SDK 共用一个 aar 时版本是谁的说不清，留空不编。
+
+真输出节选，拿一个塞了极光的测试 aar 跑的：
+
+```markdown
+## SDK scan: jpush-5.2.0.aar
+
+Detected 3 SDK(s). / 共检测到 3 个 SDK。
+
+| SDK | Vendor / 厂商 | Category / 类别 | Confidence | Evidence / 证据 | Data types / 数据类型 |
+|---|---|---|---|---|---|
+| 极光推送 (JPush) | 深圳市和讯华谷信息技术有限公司（极光） | push | high | package:cn.jpush.android, so:libjpush.so, meta:JPUSH_APPKEY | device_id, push_token, network |
+```
+
+另外两行是共用 `JPUSH_APPKEY` 的极光统计/认证，low 候选，单独隔离，跟 apk 扫的一个待遇。
+
+丑话。第一，扫本体证明这个库文件里有这些 SDK，不证明你的 app 真引用了它、或引用的是这一份——`libs/` 里躺着没人用的旧 aar 一样会被报，申报前确认它真在出货的包里。第二，类名混淆/relocate 过的 jar，包名指纹整片瞎，只剩坐标和 .so 能救，工具会警告短类名占比，不装没事。第三，assets 里藏的插件 jar/dex/.so 不钻，警告了事，动态加载的就藏那儿。`build/` 里的是构建产物，扫目录时跳过，不然同一份 SDK 报两遍。浏览器版只扫 apk/aab，这个是 CLI 的。
+
+当库用是 `scan_archive("libs/jpush.aar", load_dataset())`。
 
 ## 先把丑话说前面
 
@@ -256,7 +290,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 247 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 274 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

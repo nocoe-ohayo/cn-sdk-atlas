@@ -26,8 +26,9 @@ BOM（只管版本不带代码）、*-gradle-plugin。test/debug
 配置里声明的照样报，但只给 medium 并标出来——它不进
 上架包，申报时得剔，藏起来反而容易漏看。注释掉的依赖
 不算，解析前先把注释剥掉。本地 aar/jar（implementation
-files(...)、flatDir）清单里只有文件名，认不出来，扫不到，
-这点跟 iOS 手动拖 xcframework 一样。
+files(...)、flatDir）清单里只有文件名，这里认不出来，
+得打开本体扫，见 archive.py；扫工程目录时两边会合并。
+iOS 手动拖的 xcframework 还是扫不到。
 """
 
 import re
