@@ -19,6 +19,7 @@
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
     python -m cn_sdk_atlas check app.apk declared.csv  # 申报表对账，漏报 exit 1
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
+    python -m cn_sdk_atlas privacy app.ipa       # Apple 隐私标签/Google Data safety 草稿
     python -m cn_sdk_atlas sbom app.apk --format spdx -o sbom.json
     python -m cn_sdk_atlas list          # 看看数据集里都有啥
 
@@ -46,6 +47,7 @@ from .harmony import find_harmony_files
 from .ios import find_lockfiles, scan_any_detailed
 from .declared import (check_declared, check_to_json,
                        check_to_markdown, read_declared)
+from .privacy import privacy_to_json, privacy_to_markdown
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
@@ -189,6 +191,23 @@ def main(argv: list[str] | None = None) -> int:
                          help="path to sdks.json (default: bundled dataset)")
     _add_allow_args(p_check)
 
+    p_privacy = sub.add_parser(
+        "privacy", help="draft Apple App Privacy / Google Play "
+                        "Data safety labels from detected SDKs "
+                        "(隐私标签草稿，映射需人工确认)")
+    p_privacy.add_argument("apk", help="path to scan (same inputs "
+                                       "as scan)")
+    p_privacy.add_argument("--platform",
+                           choices=["apple", "google", "both"],
+                           default="both")
+    p_privacy.add_argument("--format",
+                           choices=["markdown", "json"],
+                           default="markdown")
+    p_privacy.add_argument("-o", "--output",
+                           help="write result to file instead of stdout")
+    p_privacy.add_argument("--data", default=argparse.SUPPRESS,
+                           help="path to sdks.json (default: bundled dataset)")
+
     p_list = sub.add_parser("list", help="list all SDKs in the dataset")
     p_list.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
@@ -213,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
         return _check(args, sdks)
     if args.cmd == "sbom":
         return _sbom(args, sdks)
+    if args.cmd == "privacy":
+        return _privacy(args, sdks)
 
     allowed = _parse_allow(args, sdks)
     if allowed is None:
@@ -435,4 +456,40 @@ def _sbom(args, sdks) -> int:
         print(f"wrote {_esc(args.output)} ({len(result.matches)} SDKs)")
     else:
         print(out)
+    return 0
+
+
+def _privacy(args, sdks) -> int:
+    apk = Path(args.apk)
+    if not apk.exists():
+        print(f"error: {_esc(str(apk))} not found", file=sys.stderr)
+        return 2
+    if args.output and _would_overwrite(
+            args.output, _input_files(apk), args.data):
+        print(f"error: refusing to overwrite input file "
+              f"{_esc(args.output)}", file=sys.stderr)
+        return 2
+    try:
+        result = scan_any_detailed(apk, sdks)
+    except Exception as e:  # 和 scan 一样，别甩 traceback
+        print(f"error: failed to read {_esc(str(apk))}: "
+              f"{_esc(str(e))}", file=sys.stderr)
+        return 2
+    for w in result.warnings:
+        print(f"warning: {_esc(w)}", file=sys.stderr)
+    out = privacy_to_json(result.matches, args.platform) \
+        if args.format == "json" else privacy_to_markdown(
+            result.matches, apk.name, args.platform,
+            result.warnings)
+    if args.output:
+        try:
+            Path(args.output).write_text(out, encoding="utf-8")
+        except OSError as e:
+            print(f"error: failed to write {_esc(args.output)}: "
+                  f"{_esc(str(e))}", file=sys.stderr)
+            return 2
+        print(f"wrote {_esc(args.output)} "
+              f"({len(result.matches)} SDKs)")
+    else:
+        sys.stdout.write(out if out.endswith("\n") else out + "\n")
     return 0

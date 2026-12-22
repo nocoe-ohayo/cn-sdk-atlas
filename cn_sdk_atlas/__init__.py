@@ -38,10 +38,12 @@ from .declared import (
     CheckResult, check_declared, check_to_json,
     check_to_markdown, parse_declared, read_declared,
 )
+from .privacy import (build_privacy_report, privacy_to_json,
+                      privacy_to_markdown)
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -63,6 +65,7 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "diff_to_json", "to_markdown", "to_json",
            "to_declaration", "to_declaration_csv",
            "to_declaration_tsv", "to_sarif",
-           "to_cyclonedx", "to_spdx",
+           "to_cyclonedx", "to_spdx", "build_privacy_report",
+           "privacy_to_markdown", "privacy_to_json",
            "unknown_issue_body", "unknown_issue_url",
            "__version__"]
