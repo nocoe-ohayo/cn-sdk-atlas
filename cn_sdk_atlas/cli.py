@@ -7,7 +7,9 @@
     python -m cn_sdk_atlas scan app.apk --format csv    # 申报表粘 Excel
     python -m cn_sdk_atlas scan app.apk --format sarif  # GitHub code scanning
     python -m cn_sdk_atlas scan Podfile.lock        # iOS 依赖清单也行
-    python -m cn_sdk_atlas scan ios-app/            # 目录：合并扫里面的清单
+    python -m cn_sdk_atlas scan gradle.lockfile     # Android 依赖也行
+    python -m cn_sdk_atlas scan app/build.gradle    # build.gradle(.kts)/libs.versions.toml/pom.xml 都行
+    python -m cn_sdk_atlas scan my-app/             # 目录：合并扫里面的清单
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
@@ -31,6 +33,7 @@ from .detector import (
     to_declaration, to_declaration_csv, to_declaration_tsv,
     to_json, to_markdown,
 )
+from .gradle import find_dep_files
 from .ios import find_lockfiles, scan_any_detailed
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
@@ -81,8 +84,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cn-sdk-atlas",
         description="Detect Chinese third-party SDKs inside an APK/AAB "
-        "or an iOS dependency lockfile. "
-        "检测 APK/AAB 或 iOS 依赖清单里集成的国产第三方 SDK。",
+        "or a dependency file (iOS lockfiles, Gradle/Maven). "
+        "检测 APK/AAB 或依赖清单里集成的国产第三方 SDK。",
     )
     parser.add_argument("--version", action="version",
                         version=f"cn-sdk-atlas {__version__}")
@@ -91,11 +94,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_scan = sub.add_parser(
-        "scan", help="scan an APK/AAB or iOS lockfile "
+        "scan", help="scan an APK/AAB or dependency file "
                      "(Podfile.lock/Package.resolved/Cartfile.resolved, "
-                     "or a directory containing them)")
-    p_scan.add_argument("apk", help="path to .apk/.aab, iOS lockfile, "
-                                    "or directory with lockfiles")
+                     "gradle.lockfile/build.gradle/libs.versions.toml/"
+                     "pom.xml, or a directory containing them)")
+    p_scan.add_argument("apk", help="path to .apk/.aab, dependency file, "
+                                    "or directory with dependency files")
     p_scan.add_argument("--format",
                         choices=["markdown", "json", "declaration",
                                  "csv", "tsv", "sarif"],
@@ -117,8 +121,8 @@ def main(argv: list[str] | None = None) -> int:
     p_diff = sub.add_parser(
         "diff", help="compare two APK/AAB versions: SDK/permission/domain changes "
                      "(比两个版本多了什么 SDK、权限、写死域名)")
-    p_diff.add_argument("old", help="path to old .apk/.aab or iOS lockfile/dir")
-    p_diff.add_argument("new", help="path to new .apk/.aab or iOS lockfile/dir")
+    p_diff.add_argument("old", help="path to old .apk/.aab or dependency file/dir")
+    p_diff.add_argument("new", help="path to new .apk/.aab or dependency file/dir")
     p_diff.add_argument("--format", choices=["markdown", "json"],
                         default="markdown")
     p_diff.add_argument("-o", "--output",
@@ -133,8 +137,8 @@ def main(argv: list[str] | None = None) -> int:
     p_sbom = sub.add_parser(
         "sbom", help="export detected SDKs as an SBOM "
                      "(CycloneDX 1.5 / SPDX 2.3 JSON; 导出 SBOM)")
-    p_sbom.add_argument("apk", help="path to .apk/.aab, iOS lockfile, "
-                                    "or directory with lockfiles")
+    p_sbom.add_argument("apk", help="path to .apk/.aab, dependency file, "
+                                    "or directory with dependency files")
     p_sbom.add_argument("--format", choices=["cyclonedx", "spdx"],
                         default="cyclonedx")
     p_sbom.add_argument("-o", "--output",
@@ -221,7 +225,7 @@ def _input_files(path: Path) -> list[Path]:
     """输入是目录时，真正被读的是里面的清单文件，-o 保护
     名单得把它们展开，不然 -o 写回 Podfile.lock 没人拦。"""
     if path.is_dir():
-        return [path] + find_lockfiles(path)
+        return [path] + find_lockfiles(path) + find_dep_files(path)
     return [path]
 
 

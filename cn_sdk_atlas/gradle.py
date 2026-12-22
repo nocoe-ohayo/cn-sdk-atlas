@@ -1,0 +1,634 @@
+"""Android 依赖清单扫描：gradle.lockfile / build.gradle(.kts) /
+libs.versions.toml / pom.xml。
+
+iOS 那边扫锁文件，Android 这边以前只能扫打好的包。工程里
+现成的依赖声明其实更早能查：CI 里还没打包就知道新塞了
+哪个 SDK，申报表也能提前对。gradle.lockfile 是解析完的
+确切版本，最硬；build.gradle / version catalog / pom.xml
+是声明，版本可能被冲突解决改掉，证据里照实写声明的那个，
+丑话在 README 里说。
+
+坐标怎么认 SDK，两条路。一条是下面手攒的精确坐标表，照
+各家公开接入文档写的（友盟、极光、个推、穿山甲、优量汇、
+高德、百度地图那批，坐标和包名对不上的只能靠它）。另一条
+是 groupId 本身就是数据集里的包名前缀、或在它底下
+（com.tencent.bugly:crashreport、com.huawei.hms:push
+这种），那是厂商自己的命名空间，不用另攒。没把握的坐标
+宁可不写：写错一个，别人工程里同名的无辜库就被报成国产
+SDK。JCore、gtc、友盟 asms/utdid 这种共用基础库不映射，
+它在只能说明接了这家某个 SDK；友盟 common 例外，它本身
+带统计功能，单独出现只给 medium 候选，跟 iOS 的 UMCommon
+一个待遇。
+
+构建期用的东西不算集成：buildscript 的 classpath、
+kapt/ksp/annotationProcessor、compileOnly（不打包）、
+BOM（只管版本不带代码）、*-gradle-plugin。test/debug
+配置里声明的照样报，但只给 medium 并标出来——它不进
+上架包，申报时得剔，藏起来反而容易漏看。注释掉的依赖
+不算，解析前先把注释剥掉。本地 aar/jar（implementation
+files(...)、flatDir）清单里只有文件名，认不出来，扫不到，
+这点跟 iOS 手动拖 xcframework 一样。
+"""
+
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+from .detector import MatchList, ScanResult, _MatchCollector, _Warnings
+
+DEP_FILE_NAMES = ("gradle.lockfile", "build.gradle", "build.gradle.kts",
+                  "libs.versions.toml", "pom.xml")
+
+MAX_DEP_FILE_BYTES = 16 * 1024 * 1024
+MAX_DEP_FILES_IN_DIR = 40
+
+# 精确坐标 -> [(sdk id, 弱证据?)]。一个坐标带两个 SDK 的
+# （高德 3dmap-location-search 合包）两个都报。
+# 依据：各厂商公开接入文档里的 Gradle 依赖写法，2026-12 核对。
+_COORDS = {
+    # 友盟：common 是基础组件库、本身含统计，单独出现分不清
+    # 接的是统计还是推送/分享，给弱证据；asms/utdid/link/apm
+    # 是共用件，不映射
+    "com.umeng.umsdk:analytics": [("umeng-analytics", False)],
+    "com.umeng.umsdk:common": [("umeng-analytics", True)],
+    "com.umeng.umsdk:push": [("umeng-push", False)],
+    "com.umeng.umsdk:share-core": [("umeng-share", False)],
+    "com.umeng.umsdk:share-board": [("umeng-share", False)],
+    "com.umeng.umsdk:share-wx": [("umeng-share", False)],
+    "com.umeng.umsdk:share-qq": [("umeng-share", False)],
+    "com.umeng.umsdk:share-sina": [("umeng-share", False)],
+    "com.umeng.umsdk:share-alipay": [("umeng-share", False)],
+    "com.umeng.umsdk:share-dingding": [("umeng-share", False)],
+    # 老坐标（7.5.4 以前 com.umeng.sdk）
+    "com.umeng.sdk:analytics": [("umeng-analytics", False)],
+    "com.umeng.sdk:common": [("umeng-analytics", True)],
+    # 极光：jcore 是三兄弟共用的，不映射
+    "cn.jiguang.sdk:jpush": [("jpush", False)],
+    "cn.jiguang.sdk:jverification": [("jiguang-verify", False)],
+    # 个推：gtc 是核心组件、好几个产品共用，不映射
+    "com.getui:gtsdk": [("getui", False)],
+    # 穿山甲国内版；mediation-sdk 是 GroMore 融合包、含穿山甲，
+    # mediation-*-adapter 只是适配层，没配对应 SDK 不算装了，
+    # 不映射（跟 iOS adapter 一个口径）
+    "com.pangle.cn:ads-sdk": [("pangle", False)],
+    "com.pangle.cn:ads-sdk-pro": [("pangle", False)],
+    "com.pangle.cn:mediation-sdk": [("pangle", False)],
+    "com.qq.e.union:union": [("gdt", False)],
+    # 高德：合包坐标一个 jar 含地图+定位(+搜索)，两个都报
+    "com.amap.api:3dmap": [("amap", False)],
+    "com.amap.api:map2d": [("amap", False)],
+    "com.amap.api:search": [("amap", False)],
+    "com.amap.api:location": [("amap-location", False)],
+    "com.amap.api:3dmap-location-search": [("amap", False),
+                                           ("amap-location", False)],
+    "com.amap.api:navi-3dmap": [("amap", False)],
+    "com.amap.api:navi-3dmap-location-search": [("amap", False),
+                                                ("amap-location", False)],
+    # 百度地图组件拆得细，定位组件单独算定位 SDK；
+    # NaviTts 是导航语音件，不冒充百度语音
+    "com.baidu.lbsyun:BaiduMapSDK_Map": [("baidu-map", False)],
+    "com.baidu.lbsyun:BaiduMapSDK_Search": [("baidu-map", False)],
+    "com.baidu.lbsyun:BaiduMapSDK_Util": [("baidu-map", False)],
+    "com.baidu.lbsyun:BaiduMapSDK_Map-BWNavi": [("baidu-map", False)],
+    "com.baidu.lbsyun:BaiduMapSDK_Map-Navi": [("baidu-map", False)],
+    "com.baidu.lbsyun:BaiduMapSDK_Map-AllNavi": [("baidu-map", False)],
+    "com.baidu.lbsyun:BaiduMapSDK_Panorama": [("baidu-map", False)],
+    "com.baidu.lbsyun:BaiduMapSDK_Location": [("baidu-location", False)],
+    "com.baidu.lbsyun:BaiduMapSDK_Location_All": [("baidu-location",
+                                                   False)],
+    # 神策 / GrowingIO（groupId 也在包名前缀底下，写明不靠猜）
+    "com.sensorsdata.analytics.android:SensorsAnalyticsSDK":
+        [("sensors", False)],
+    "com.growingio.android:vds-android-agent": [("growingio", False)],
+    "com.growingio.android:autotracker": [("growingio", False)],
+    # IM / RTC：融云 rtc_lib 是音视频件，数据集里没有对应条目，
+    # 不硬塞进融云 IM
+    "cn.rongcloud.sdk:im_lib": [("rongcloud", False)],
+    "cn.rongcloud.sdk:im_kit": [("rongcloud", False)],
+    "io.hyphenate:hyphenate-chat": [("hyphenate", False)],
+    "im.zego:express-video": [("zego", False)],
+    # 微博新坐标在 io.github 底下，老坐标 groupId 就是包名前缀
+    "io.github.sinaweibosdk:core": [("weibo-sdk", False)],
+    # 魅族推送 / 腾讯 COS / 七牛：groupId 跟包名对不上
+    "com.meizu.flyme.internet:push-internal": [("meizu-push", False)],
+    "com.qcloud.cos:cos-android": [("tencent-cos", False)],
+    "com.qcloud.cos:cos-android-lite": [("tencent-cos", False)],
+    "com.qcloud.cos:cos-android-nobeacon": [("tencent-cos", False)],
+    "com.qcloud.cos:cos-android-lite-nobeacon": [("tencent-cos", False)],
+    "com.qiniu:qiniu-android-sdk": [("qiniu", False)],
+    # 聚合：TradPlus 的 groupId 带 ad 后缀，跟包名对不上；
+    # adapter 件（tradplus-ironsource 那种）只认 tradplus 本体
+    "com.tradplusad:tradplus": [("tradplus", False)],
+}
+
+# 坐标长得像 SDK、其实是构建期/共用件的，groupId 规则
+# 命中也得放过：LiteAVSDK_Live/UGC/Player 是直播/短视频/
+# 播放器，不是 TRTC，报成 TRTC 是张冠李戴；agcp 是华为
+# 构建插件；*-bom 只管版本不带代码。
+_SKIP_ARTIFACT = re.compile(
+    r"(?i)(^agcp$|-bom$|^bom$|gradle-plugin|android-gradle-plugin)")
+
+
+def _lookup_coord(group: str, artifact: str, sdks_by_prefix):
+    """坐标 -> [(sdk id, 弱证据?)]，认不出返回 []。"""
+    if _SKIP_ARTIFACT.search(artifact):
+        return []
+    hit = _COORDS.get(f"{group}:{artifact}")
+    if hit:
+        return hit
+    if group == "com.tencent.liteav":
+        # 只有 TRTC 版才算 TRTC，其余 LiteAV 件数据集里没条目
+        return [("tencent-trtc", False)] if "trtc" in artifact.lower() \
+            else []
+    # groupId 就是包名前缀、或在它底下：厂商自己的命名空间。
+    # 反过来 groupId 是前缀的父级时（com.amap.api + location）
+    # 拼上 artifact 正好等于前缀也算，拼不上的不猜。
+    out = []
+    for prefix, sdk_id in sdks_by_prefix:
+        if group == prefix or group.startswith(prefix + ".") \
+                or f"{group}.{artifact}" == prefix:
+            if (sdk_id, False) not in out:
+                out.append((sdk_id, False))
+    return out
+
+
+def _prefix_index(sdks):
+    return [(p, s["id"]) for s in sdks for p in s["package_prefixes"]]
+
+
+# 配置名分类。构建期/不打包的直接跳过（classpath、注解
+# 处理器、compileOnly）；只进 test/debug 包的标 test。
+_SKIP_CONFIG = re.compile(
+    r"(?i)^(classpath|kapt|ksp|annotationprocessor|lintchecks"
+    r"|.*compileonly.*|.*annotationprocessor)$")
+_TEST_CONFIG = re.compile(r"(?i)^(test|androidtest|debug)")
+
+
+def _config_kind(config: str | None) -> str:
+    """配置名 -> skip / test / normal。认不出的按 normal：
+    flavor 配置（freeImplementation 那种）是真进包的。"""
+    if not config:
+        return "normal"
+    if _SKIP_CONFIG.match(config):
+        return "skip"
+    if _TEST_CONFIG.match(config):
+        return "test"
+    return "normal"
+
+
+_DYNAMIC_VERSION = re.compile(
+    r"(\+|\*|\[|\]|\(|\)|,|latest\.|^\$|SNAPSHOT$)", re.I)
+
+
+def _exact_version(version: str | None) -> str | None:
+    """动态版本（+、latest.integration、区间、没解析掉的
+    变量）不是确切版本，version 字段留空，证据里照实写
+    声明的样子。"""
+    if not version or _DYNAMIC_VERSION.search(version):
+        return None
+    return version
+
+
+class _DepCollector:
+    """把各清单解析出的坐标攒进 _MatchCollector，
+    顺手数动态版本/没解析的引用，结尾汇总警告。"""
+
+    def __init__(self, sdks):
+        self.inner = _MatchCollector(sdks)
+        self.prefixes = _prefix_index(sdks)
+        self.dynamic = 0
+        self.unresolved = 0
+
+    @property
+    def warnings(self):
+        return self.inner.warnings
+
+    def add_coord(self, group, artifact, version, config_kind="normal",
+                  source="gradle"):
+        if config_kind == "skip":
+            return
+        hits = _lookup_coord(group, artifact, self.prefixes)
+        if not hits:
+            return
+        exact = _exact_version(version)
+        if version and not exact:
+            self.dynamic += 1
+        label = f"{group}:{artifact}" + (f"@{version}" if version else "")
+        for sdk_id, weak in hits:
+            if config_kind == "test":
+                kind = f"{source}-test"
+                ev = f"{kind}:{label} (test/debug)"
+            elif weak:
+                ev = f"{source}-shared:{label}"
+            else:
+                ev = f"{source}:{label}"
+            self.inner.add(sdk_id, ev, exact)
+
+    def result(self) -> ScanResult:
+        if self.dynamic:
+            self.warnings.append(
+                f"{self.dynamic} 个 SDK 依赖用了动态版本"
+                "（+ / latest / 区间 / 变量），清单里没有确切"
+                "版本号，version 字段留空；要确切版本扫 "
+                "gradle.lockfile。")
+        if self.unresolved:
+            self.warnings.append(
+                f"{self.unresolved} 处依赖引用没解析出来"
+                "（version catalog 的 libs.* 引用、没找到的变量），"
+                "结果可能不完整；扫整个工程目录能把 "
+                "libs.versions.toml 一起带上。")
+        return self.inner.result()
+
+
+def _read_dep_file(path: Path) -> str:
+    size = path.stat().st_size
+    if size > MAX_DEP_FILE_BYTES:
+        raise ValueError(
+            f"{path.name} is {size} bytes, too big for a dependency "
+            f"file (cap {MAX_DEP_FILE_BYTES}); refusing to parse")
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(f"{path.name}: not valid UTF-8 text, "
+                         "doesn't look like a dependency file") from None
+
+
+# ---- gradle.lockfile：解析完的确切版本，最硬 ----
+
+_LOCK_LINE = re.compile(r"^([\w.-]+):([\w.-]+):([^\s=]+)=([^\s]*)$")
+
+
+def _parse_lockfile(text: str, col: _DepCollector, name: str):
+    parsed = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line == "empty=":
+            parsed += 1
+            continue
+        m = _LOCK_LINE.match(line)
+        if not m:
+            continue
+        parsed += 1
+        group, artifact, version, configs = m.groups()
+        kinds = {_config_kind(c) for c in configs.split(",") if c}
+        # 配置里只要有一个是正常进包的（releaseRuntimeClasspath
+        # 那种）就算 normal；全是 test/debug 才标 test。
+        # lockfile 的配置名是 debugRuntimeClasspath 这种长名，
+        # _TEST_CONFIG 按前缀认，testDebugUnitTestRuntimeClasspath
+        # 以 test 开头，debug 开头的同理。
+        kind = "normal" if "normal" in kinds or not kinds else \
+            "test" if "test" in kinds else "skip"
+        col.add_coord(group, artifact, version, kind)
+    if parsed == 0:
+        raise ValueError(
+            f"{name}: no group:artifact:version=config lines, "
+            "doesn't look like gradle.lockfile")
+
+
+# ---- build.gradle / build.gradle.kts：声明 ----
+
+def _strip_comments(text: str) -> str:
+    """剥 // 和 /* */ 注释，但别把字符串里的 https:// 剥了。
+    注释掉的依赖不算集成，这步不做就会把删掉的 SDK 报回来。"""
+    out = []
+    i, n = 0, len(text)
+    quote = None
+    while i < n:
+        c = text[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+        elif c in "'\"":
+            # 三引号字符串（Groovy/Kotlin 都有）整段跳过内容判断
+            if text.startswith(c * 3, i):
+                end = text.find(c * 3, i + 3)
+                end = n if end < 0 else end + 3
+                out.append(text[i:end])
+                i = end
+            else:
+                quote = c
+                out.append(c)
+                i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+# 'group:artifact:version' / "group:artifact:version:classifier@aar"
+_COORD_STR = re.compile(
+    r"""(['"])((?:[\w-]+\.)+[\w-]+):([\w.-]+)"""
+    r"""(?::([^\s'":@]+)(?::[^\s'":@]+)?)?(?:@[\w]+)?\1""")
+# 配置名在坐标前面：implementation '...' / implementation("...")
+# / implementation platform('...') / dependencies.add("api", "...")
+_CONFIG_BEFORE = re.compile(
+    r"(\w+)\s*(?:\(\s*)?$"
+    r"|dependencies\.add\(\s*['\"](\w+)['\"]\s*,\s*$")
+# map 写法：group: 'g', name: 'a', version: 'v'（Groovy）
+# 或 group = "g", name = "a", version = "v"（Kotlin mapOf）
+_MAP_DEP = re.compile(
+    r"""(?:"group"\s+to\s+|group\s*[:=]\s*)(['"])([\w.-]+)\1\s*,\s*"""
+    r"""(?:"name"\s+to\s+|name\s*[:=]\s*)(['"])([\w.-]+)\3"""
+    r"""(?:\s*,\s*(?:"version"\s+to\s+|version\s*[:=]\s*)"""
+    r"""(['"])([^\s'"]+)\5)?""")
+# def foo = '1.0' / val foo = "1.0" / ext.foo = '1.0'
+_VAR_DEF = re.compile(
+    r"""(?:^|\n)\s*(?:def|val|var)?\s*(?:ext\.)?(\w+)\s*=\s*(['"])([^'"]+)\2""")
+_CATALOG_REF = re.compile(r"\blibs\.[\w.]+")
+
+
+def _resolve_vars(version: str, variables: dict) -> str:
+    def sub(m):
+        return variables.get(m.group(1) or m.group(2), m.group(0))
+    return re.sub(r"\$\{(\w+)\}|\$(\w+)", sub, version)
+
+
+def _parse_build_gradle(text: str, col: _DepCollector, name: str,
+                        variables: dict | None = None,
+                        count_catalog_refs: bool = True):
+    text = _strip_comments(text)
+    variables = dict(variables or {})
+    for m in _VAR_DEF.finditer(text):
+        variables.setdefault(m.group(1), m.group(3))
+    found = 0
+    for m in _COORD_STR.finditer(text):
+        group, artifact, version = m.group(2), m.group(3), m.group(4)
+        before = text[max(0, m.start() - 80):m.start()]
+        cm = _CONFIG_BEFORE.search(before)
+        config = (cm.group(1) or cm.group(2)) if cm else None
+        # platform()/enforcedPlatform() 包着的是 BOM，不管
+        # 配置名叫啥都不带代码
+        if re.search(r"(?:platform|enforcedPlatform)\s*\(\s*$", before):
+            continue
+        found += 1
+        col.add_coord(group, artifact,
+                      _resolve_vars(version, variables)
+                      if version else None,
+                      _config_kind(config))
+    for m in _MAP_DEP.finditer(text):
+        before = text[max(0, m.start() - 80):m.start()]
+        cm = _CONFIG_BEFORE.search(before)
+        config = (cm.group(1) or cm.group(2)) if cm else None
+        found += 1
+        version = m.group(6)
+        col.add_coord(m.group(2), m.group(4),
+                      _resolve_vars(version, variables)
+                      if version else None,
+                      _config_kind(config))
+    # libs.xxx 引用单扫 build.gradle 解析不出来，数一下提醒；
+    # 扫目录时 toml 会被单独扫到，不重复提醒由调用方决定
+    if count_catalog_refs:
+        col.unresolved += len(_CATALOG_REF.findall(text))
+    if found == 0 and "dependencies" not in text:
+        raise ValueError(
+            f"{name}: no dependencies block or coordinates, "
+            "doesn't look like build.gradle")
+
+
+# ---- libs.versions.toml：version catalog ----
+
+def _parse_catalog(text: str, col: _DepCollector, name: str):
+    versions: dict[str, str] = {}
+    section = None
+    # inline table 可能跨行，先把没闭合的行拼起来
+    lines, buf = [], ""
+    for raw in text.splitlines():
+        buf = f"{buf} {raw.strip()}" if buf else raw
+        if buf.count("{") > buf.count("}"):
+            continue
+        lines.append(buf)
+        buf = ""
+    if buf:
+        lines.append(buf)
+    entries = []
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = re.match(r"\[([\w.-]+)\]", s)
+        if m:
+            section = m.group(1)
+            continue
+        m = re.match(r"""([\w.-]+)\s*=\s*(.+)""", s)
+        if not m:
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if section == "versions":
+            vm = re.match(r"""(['"])([^'"]+)\1""", val)
+            if vm:
+                versions[key] = vm.group(2)
+        elif section == "libraries":
+            entries.append((key, val))
+    if section is None and not entries and not versions:
+        raise ValueError(
+            f"{name}: no [versions]/[libraries] sections, "
+            "doesn't look like libs.versions.toml")
+    for _key, val in entries:
+        sm = re.match(r"""(['"])((?:[\w-]+\.)+[\w-]+):([\w.-]+)"""
+                      r"""(?::([^\s'":@]+))?(?:@[\w]+)?\1""", val)
+        if sm:
+            col.add_coord(sm.group(2), sm.group(3), sm.group(4))
+            continue
+        fields = {k: v for k, _q, v in re.findall(
+            r"""([\w.]+)\s*=\s*(['"])([^'"]+)\2""", val)}
+        group = artifact = None
+        if "module" in fields and ":" in fields["module"]:
+            group, artifact = fields["module"].split(":", 1)
+        elif "group" in fields and "name" in fields:
+            group, artifact = fields["group"], fields["name"]
+        if not group:
+            continue
+        version = fields.get("version")
+        if not version and "version.ref" in fields:
+            version = versions.get(fields["version.ref"])
+            if version is None:
+                col.unresolved += 1
+        col.add_coord(group, artifact, version)
+
+
+# ---- pom.xml：Maven 声明 ----
+
+def _parse_pom(text: str, col: _DepCollector, name: str):
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as e:
+        raise ValueError(f"{name}: not valid XML ({e}), "
+                         "doesn't look like pom.xml") from None
+
+    def local(tag):
+        return tag.rsplit("}", 1)[-1]
+
+    if local(root.tag) != "project":
+        raise ValueError(f"{name}: root element is not <project>, "
+                         "doesn't look like pom.xml")
+    props = {}
+    for el in root.iter():
+        if local(el.tag) == "properties":
+            for child in el:
+                if child.text:
+                    props[local(child.tag)] = child.text.strip()
+
+    def resolve(val):
+        if not val:
+            return None
+        def sub(m):
+            return props.get(m.group(1), m.group(0))
+        return re.sub(r"\$\{([\w.-]+)\}", sub, val.strip())
+
+    # 只认 project 直属的 dependencies；dependencyManagement
+    # 是管版本的声明、不是真用了，parent/build 插件同理
+    for el in root:
+        if local(el.tag) != "dependencies":
+            continue
+        for dep in el:
+            if local(dep.tag) != "dependency":
+                continue
+            fields = {local(c.tag): (c.text or "").strip()
+                      for c in dep}
+            group, artifact = fields.get("groupId"), \
+                fields.get("artifactId")
+            if not group or not artifact:
+                continue
+            scope = fields.get("scope", "compile")
+            if scope in ("provided", "system", "import"):
+                kind = "skip"
+            elif scope == "test":
+                kind = "test"
+            else:
+                kind = "normal"
+            col.add_coord(resolve(group), resolve(artifact),
+                          resolve(fields.get("version")), kind,
+                          source="maven")
+
+
+_PARSERS = {
+    "gradle.lockfile": _parse_lockfile,
+    "build.gradle": _parse_build_gradle,
+    "build.gradle.kts": _parse_build_gradle,
+    "libs.versions.toml": _parse_catalog,
+    "pom.xml": _parse_pom,
+}
+
+
+def dep_file_kind(path: str | Path) -> str | None:
+    """靠文件名认依赖文件种类，认不出返回 None。"""
+    return Path(path).name if Path(path).name in _PARSERS else None
+
+
+def _sniff_kind(path: Path) -> str | None:
+    """改过名的清单靠内容认：lockfile 和 pom 特征够明显，
+    build.gradle 改了名就不猜了，误认比漏认更坑。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(65536)
+    except OSError:
+        return None
+    if head.startswith(b"PK\x03\x04"):
+        return None
+    try:
+        text = head.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    stripped = text.lstrip()
+    if stripped.startswith("<?xml") or stripped.startswith("<project"):
+        return "pom.xml" if "<project" in text else None
+    lines = [ln.strip() for ln in text.splitlines()
+             if ln.strip() and not ln.strip().startswith("#")]
+    if lines and all(_LOCK_LINE.match(ln) or ln == "empty="
+                     for ln in lines[:20]):
+        return "gradle.lockfile"
+    if re.search(r"^\[(versions|libraries)\]", text, re.M):
+        return "libs.versions.toml"
+    return None
+
+
+def find_dep_files(directory: str | Path) -> list[Path]:
+    """工程目录里找依赖文件。模块的 build.gradle 在 app/ 底下、
+    catalog 在 gradle/ 底下，所以往下找几层；build/.gradle
+    里的是生成物，跳过。"""
+    root = Path(directory)
+    found: list[Path] = []
+    skip = {"build", ".gradle", "node_modules", ".git", "Pods",
+            ".build", "DerivedData", "target"}
+    stack = [(root, 0)]
+    visited = 0
+    while stack:
+        cur, depth = stack.pop()
+        visited += 1
+        if visited > 5000:
+            break
+        try:
+            entries = sorted(cur.iterdir())
+        except OSError:
+            continue
+        for e in entries:
+            if e.is_dir() and not e.is_symlink():
+                if e.name not in skip and depth < 4:
+                    stack.append((e, depth + 1))
+            elif e.is_file() and e.name in _PARSERS:
+                found.append(e)
+    return sorted(found)
+
+
+def _gradle_properties(directory: Path) -> dict:
+    """gradle.properties 里的版本变量，build.gradle 里
+    $foo 引用靠它解析。"""
+    props = {}
+    f = directory / "gradle.properties"
+    try:
+        text = f.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return props
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", "!")) or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        props[k.strip()] = v.strip()
+    return props
+
+
+def scan_dep_file_detailed(path: str | Path,
+                           sdks: list[dict]) -> ScanResult:
+    """扫一份 Android 依赖文件。种类靠文件名认，改过名靠
+    内容认；都认不出、或内容根本不像，抛 ValueError，
+    别静默报空。"""
+    p = Path(path)
+    kind = dep_file_kind(p) or _sniff_kind(p)
+    if kind is None:
+        raise ValueError(
+            f"{p.name}: not a gradle.lockfile / build.gradle(.kts) / "
+            "libs.versions.toml / pom.xml (by name or content)")
+    col = _DepCollector(sdks)
+    text = _read_dep_file(p)
+    if kind in ("build.gradle", "build.gradle.kts"):
+        # 版本变量常在工程根的 gradle.properties，模块在
+        # app/ 底下，往上找两层，近的覆盖远的
+        variables = {}
+        for parent in list(p.parents)[:3][::-1]:
+            variables.update(_gradle_properties(parent))
+        _parse_build_gradle(text, col, p.name, variables)
+    else:
+        _PARSERS[kind](text, col, p.name)
+    return col.result()
+
+
+def scan_dep_file(path: str | Path, sdks: list[dict]) -> MatchList:
+    result = scan_dep_file_detailed(path, sdks)
+    return MatchList(result.matches, result.warnings,
+                     result.unknown_prefixes)

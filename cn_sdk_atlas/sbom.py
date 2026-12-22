@@ -192,7 +192,7 @@ def to_spdx(matches, apk_name: str = "",
         })
 
     comment = ("Fingerprint match only (cn-sdk-atlas dataset); "
-               "versions are written only when an iOS lockfile "
+               "versions are written only when a dependency file "
                "pinned them, otherwise omitted. "
                "指纹匹配结果，版本只有依赖清单给得出时才写，申报前人工核对。")
     warns = _warnings_of(matches, warnings)

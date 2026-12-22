@@ -24,7 +24,8 @@ import json
 import re
 from pathlib import Path
 
-from .detector import Match, MatchList, ScanResult, _Warnings
+from .detector import (MatchList, ScanResult, _MatchCollector,
+                       _Warnings)
 
 LOCKFILE_NAMES = ("Podfile.lock", "Package.resolved", "Cartfile.resolved")
 
@@ -140,49 +141,15 @@ def _lookup_repo(owner_repo: str):
     return _lookup(owner_repo.rsplit("/", 1)[-1])
 
 
-class _Collector:
-    """把各清单解析出的 (名字, 版本, 证据前缀) 攒成 Match。
-
-    同一 SDK 多份清单都出现就合并证据；版本不一致时警告并
-    把 version 留空——两个版本哪个进了包，清单说了不算，
-    证据里都写着，人自己看。
-    """
-
-    def __init__(self, sdks):
-        self.by_id = {s["id"]: s for s in sdks}
-        self.evidence: dict[str, list[str]] = {}
-        self.versions: dict[str, set[str]] = {}
-        self.warnings = _Warnings()
+class _Collector(_MatchCollector):
+    """iOS 这边的 add 收的是 (id, 弱证据?) 元组，见 _ALIASES。"""
 
     def add(self, hit, evidence: str, version: str | None):
-        if not hit:
-            return
-        sdk_id = hit[0]
-        if sdk_id not in self.by_id:
-            # 自定义数据集删了这条，静默跳过，别 KeyError
-            return
-        evs = self.evidence.setdefault(sdk_id, [])
-        if evidence not in evs:
-            evs.append(evidence)
-        if version:
-            self.versions.setdefault(sdk_id, set()).add(version)
-
-    def result(self) -> ScanResult:
-        matches = []
-        for sdk_id, evs in self.evidence.items():
-            versions = self.versions.get(sdk_id, set())
-            version = versions.pop() if len(versions) == 1 else None
-            if len(versions) > 1:
-                self.warnings.append(
-                    f"{sdk_id} 在清单里出现多个版本"
-                    f"（{', '.join(sorted(versions))}），"
-                    "哪个进了上架包请人工确认，version 字段留空。")
-            matches.append(Match(sdk=self.by_id[sdk_id],
-                                 evidence=evs, version=version))
-        matches.sort(key=lambda m: (m.sdk["category"], m.sdk["id"]))
-        return ScanResult(matches=matches,
-                          warnings=self.warnings.finish(),
-                          permissions_known=False, kind="lockfile")
+        # hit 是 (id, 弱证据?) 元组；目录合并扫时 Gradle 那边
+        # 直接传 id 字符串进来，两种都认
+        if hit:
+            super().add(hit[0] if isinstance(hit, tuple) else hit,
+                        evidence, version)
 
 
 def _read_lockfile(path: Path) -> str:
@@ -419,25 +386,63 @@ def scan_lockfile(path: str | Path, sdks: list[dict]) -> MatchList:
 
 def scan_any_detailed(path: str | Path, sdks: list[dict],
                       collect_domains: bool = False) -> ScanResult:
-    """scan 的统一入口：目录就合并扫里面的 iOS 清单，
-    清单文件扫清单，其余按 APK/AAB 扫。"""
+    """scan 的统一入口：目录就合并扫里面的依赖清单（iOS 的
+    Podfile.lock 那套 + Android 的 gradle.lockfile /
+    build.gradle / libs.versions.toml / pom.xml，跨端工程
+    一次扫完），清单文件扫清单，其余按 APK/AAB 扫。"""
     from .detector import scan_apk_detailed
+    from .gradle import (_DepCollector, _gradle_properties,
+                         _parse_build_gradle, _read_dep_file,
+                         dep_file_kind, find_dep_files,
+                         scan_dep_file_detailed)
+    from .gradle import _PARSERS as _DEP_PARSERS
+    from .gradle import _sniff_kind as _dep_sniff
+    from .gradle import MAX_DEP_FILES_IN_DIR
     p = Path(path)
     if p.is_dir():
-        files = find_lockfiles(p)
-        if not files:
+        ios_files = find_lockfiles(p)
+        dep_files = find_dep_files(p)
+        if not ios_files and not dep_files:
             raise ValueError(
-                f"{p}: no Podfile.lock / Package.resolved / "
-                "Cartfile.resolved found in directory")
+                f"{p}: no dependency files found in directory "
+                "(Podfile.lock / Package.resolved / "
+                "Cartfile.resolved / gradle.lockfile / "
+                "build.gradle / libs.versions.toml / pom.xml)")
         col = _Collector(sdks)
-        if len(files) > MAX_LOCKFILES_IN_DIR:
+        if len(ios_files) > MAX_LOCKFILES_IN_DIR:
             col.warnings.append(
-                f"目录里找到 {len(files)} 份清单，只扫前 "
+                f"目录里找到 {len(ios_files)} 份 iOS 清单，只扫前 "
                 f"{MAX_LOCKFILES_IN_DIR} 份，结果可能不完整。")
-            files = files[:MAX_LOCKFILES_IN_DIR]
-        for f in files:
+            ios_files = ios_files[:MAX_LOCKFILES_IN_DIR]
+        for f in ios_files:
             _PARSERS[f.name](_read_lockfile(f), col, f.name)
-        return col.result()
+        if not dep_files:
+            return col.result()
+        dep_col = _DepCollector(sdks)
+        # 两边共用一个 collector，证据/版本合并口径一致
+        dep_col.inner = col
+        if len(dep_files) > MAX_DEP_FILES_IN_DIR:
+            col.warnings.append(
+                f"目录里找到 {len(dep_files)} 份 Android 依赖文件，"
+                f"只扫前 {MAX_DEP_FILES_IN_DIR} 份，结果可能不完整。")
+            dep_files = dep_files[:MAX_DEP_FILES_IN_DIR]
+        has_catalog = any(f.name == "libs.versions.toml"
+                          for f in dep_files)
+        for f in dep_files:
+            text = _read_dep_file(f)
+            if f.name in ("build.gradle", "build.gradle.kts"):
+                # 变量可能在工程根的 gradle.properties 里，
+                # 也可能在模块自己的，先根后模块
+                variables = _gradle_properties(p)
+                variables.update(_gradle_properties(f.parent))
+                _parse_build_gradle(
+                    text, dep_col, f.name, variables,
+                    count_catalog_refs=not has_catalog)
+            else:
+                _DEP_PARSERS[f.name](text, dep_col, f.name)
+        return dep_col.result()
     if lockfile_kind(p) or _sniff_kind(p):
         return scan_lockfile_detailed(p, sdks)
+    if dep_file_kind(p) or _dep_sniff(p):
+        return scan_dep_file_detailed(p, sdks)
     return scan_apk_detailed(p, sdks, collect_domains=collect_domains)

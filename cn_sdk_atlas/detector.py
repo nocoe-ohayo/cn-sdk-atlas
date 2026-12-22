@@ -159,9 +159,9 @@ class _Warnings(list):
 class Match:
     sdk: dict
     evidence: list[str] = field(default_factory=list)
-    # 只有 iOS 依赖清单（Podfile.lock 那类）能给出确切版本，
-    # APK 指纹扫不出来就留 None，不编。清单里同一 SDK 出现
-    # 两个版本时也留 None 并警告，证据里两个都写着。
+    # 只有依赖清单（Podfile.lock、gradle.lockfile 那类）能给出
+    # 确切版本，APK 指纹扫不出来就留 None，不编。清单里同一
+    # SDK 出现两个版本时也留 None 并警告，证据里两个都写着。
     version: str | None = None
 
     @property
@@ -178,10 +178,13 @@ class Match:
             return "low"
         if kinds & {"package", "manifest-class"}:
             return "high"
-        # iOS 依赖清单里解析到了确切版本：比 dex 里引用一下硬，
-        # 至少构建图里真有它。pod-shared 是 UMCommon 那种共用
-        # 基础库，分不清接的是统计还是推送，单独出现只给 medium。
-        if kinds & {"pod", "spm", "carthage"}:
+        # 依赖清单里解析到了确切版本：比 dex 里引用一下硬，
+        # 至少构建图里真有它。pod-shared / gradle-shared 是
+        # UMCommon、友盟 common 那种共用基础库，分不清接的是
+        # 统计还是推送，单独出现只给 medium；gradle-test 是
+        # 只在 test/debug 配置里声明的依赖，不进上架包，也
+        # 只给 medium，申报前自己剔。
+        if kinds & {"pod", "spm", "carthage", "gradle", "maven"}:
             return "high"
         # package-ref 单独出现只是 medium（引用了≠装了），
         # 和 .so/meta 凑双证据时走下面的 >=2 -> high
@@ -191,7 +194,9 @@ class Match:
             keys = {e[5:] for e in self.evidence if e.startswith("meta:")}
             if keys and keys <= GENERIC_META_KEYS:
                 return "medium"
-        if len(kinds - {"meta-shared"}) >= 2:
+        if len(kinds - {"meta-shared", "pod-shared",
+                        "gradle-shared", "maven-shared",
+                        "gradle-test", "maven-test"}) >= 2:
             return "high"
         return "medium"
 
@@ -213,6 +218,8 @@ class Match:
                 return "high（Manifest 组件类名命中）"
             if kinds & {"pod", "spm", "carthage"}:
                 return "high（iOS 依赖清单命中）"
+            if kinds & {"gradle", "maven"}:
+                return "high（Gradle/Maven 依赖清单命中）"
             if kinds & {"package-ref", "manifest-class-ref"}:
                 return "high（引用/组件类名 + .so/meta-key 双证据）"
             return "high（.so+meta-key 双证据）"
@@ -226,6 +233,10 @@ class Match:
             return "medium（Manifest 组件类名命中、dex 里没这个类，请人工确认）"
         if kinds == {"pod-shared"}:
             return "medium（仅 iOS 共用基础库命中，请人工确认接的是哪个）"
+        if kinds & {"gradle-shared", "maven-shared"}:
+            return "medium（仅共用基础库命中，请人工确认接的是哪个）"
+        if kinds & {"gradle-test", "maven-test"}:
+            return "medium（仅 test/debug 配置里声明，不进上架包，申报前请剔除）"
         return "medium（仅 .so/meta-key 命中，请人工确认）"
 
 
@@ -263,6 +274,48 @@ class MatchList(list):
         super().__init__(matches)
         self.warnings = warnings
         self.unknown_prefixes = unknown_prefixes or []
+
+
+class _MatchCollector:
+    """把依赖清单解析出的 (sdk id, 证据, 版本) 攒成 Match。
+
+    iOS 清单和 Gradle/Maven 清单共用：同一 SDK 多份清单都
+    出现就合并证据；版本不一致时警告并把 version 留空——
+    两个版本哪个进了包，清单说了不算，证据里都写着，
+    人自己看。"""
+
+    def __init__(self, sdks):
+        self.by_id = {s["id"]: s for s in sdks}
+        self.evidence: dict[str, list[str]] = {}
+        self.versions: dict[str, set[str]] = {}
+        self.warnings = _Warnings()
+
+    def add(self, sdk_id, evidence: str, version: str | None):
+        if sdk_id not in self.by_id:
+            # 自定义数据集删了这条，静默跳过，别 KeyError
+            return
+        evs = self.evidence.setdefault(sdk_id, [])
+        if evidence not in evs:
+            evs.append(evidence)
+        if version:
+            self.versions.setdefault(sdk_id, set()).add(version)
+
+    def result(self) -> ScanResult:
+        matches = []
+        for sdk_id, evs in self.evidence.items():
+            versions = set(self.versions.get(sdk_id, set()))
+            version = versions.pop() if len(versions) == 1 else None
+            if len(versions) > 1:
+                self.warnings.append(
+                    f"{sdk_id} 在清单里出现多个版本"
+                    f"（{', '.join(sorted(versions))}），"
+                    "哪个进了上架包请人工确认，version 字段留空。")
+            matches.append(Match(sdk=self.by_id[sdk_id],
+                                 evidence=evs, version=version))
+        matches.sort(key=lambda m: (m.sdk["category"], m.sdk["id"]))
+        return ScanResult(matches=matches,
+                          warnings=self.warnings.finish(),
+                          permissions_known=False, kind="lockfile")
 
 
 _REQUIRED_FIELDS = {
@@ -1840,7 +1893,9 @@ def _unknown_section(candidates: list[dict]) -> list[str]:
     return lines
 
 
-_LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage"}
+_LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage",
+                   "gradle", "gradle-shared", "gradle-test",
+                   "maven", "maven-shared", "maven-test"}
 
 
 def _is_lockfile_scan(matches, source_kind: str | None) -> bool:
@@ -1868,7 +1923,7 @@ def to_markdown(matches: list[Match], apk_name: str = "",
         if lockfile:
             lines.append(
                 "> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
-                "手动拖进工程的 .xcframework/.framework、本地路径依赖"
+                "手动拖进工程的本地库（.xcframework/.aar/.jar）、本地路径依赖"
                 "都不在清单里，申报前请结合工程核对。")
         else:
             lines.append(
@@ -1907,7 +1962,7 @@ def to_markdown(matches: list[Match], apk_name: str = "",
         if lockfile:
             lines.append(
                 "> 依赖清单证明解析到了这个版本，不证明它链进了上架的 "
-                "target——测试 target、其他平台 target 的依赖也在清单里，"
+                "包——测试、其他平台、其他 flavor 的依赖也在清单里，"
                 "申报前确认它真在出货的包里。")
         if any(m.sdk["id"] in allowed for m in matches):
             lines.append(
@@ -2100,7 +2155,7 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         lines.append("")
         if lockfile:
             lines.append("> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
-                         "手动拖进工程的 .xcframework/.framework、本地路径依赖"
+                         "手动拖进工程的本地库（.xcframework/.aar/.jar）、本地路径依赖"
                          "都不在清单里，申报前请结合工程核对。")
         else:
             lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
@@ -2128,8 +2183,9 @@ def to_declaration(matches: list[Match], apk_name: str = "",
                      "合规申报请扫加固前的包。")
     if any(m.confidence == "medium" for m in confirmed):
         if lockfile:
-            lines.append("> medium 行只有共用基础库证据（如 UMCommon），"
-                         "分不清接的是同厂商哪个 SDK，申报前请结合工程确认。")
+            lines.append("> medium 行只有共用基础库证据（如 UMCommon、友盟 common），"
+                         "或只在 test/debug 配置里声明，分不清/不进上架包，"
+                         "申报前请结合工程确认。")
         else:
             lines.append("> medium 行未见包名实锤（仅 .so/meta-key/dex 类型引用），"
                          "申报前请结合项目依赖确认确实集成了该 SDK。")
@@ -2373,7 +2429,7 @@ def diff_to_markdown(diff: DiffResult) -> str:
         lines += _unknown_section(diff.unknown_added)
     if not diff.permissions_known:
         lines += ["> ⚠️ 权限清单不完整（Manifest 没解析出来，或比的是 "
-                  "iOS 依赖清单、根本没有权限信息），权限 diff "
+                  "依赖清单、根本没有权限信息），权限 diff "
                   "可能漏报，别当结论。", ""]
     lines += ["> 域名是 dex 字符串里写死的 URL 域名，不是抓包结果；"
               "动态下发、拼接、加密的域名看不见。SDK 是指纹匹配，"
