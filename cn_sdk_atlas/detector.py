@@ -185,7 +185,7 @@ class Match:
         # 只在 test/debug 配置里声明的依赖，不进上架包，也
         # 只给 medium，申报前自己剔。
         if kinds & {"pod", "spm", "carthage", "gradle", "maven",
-                    "pub", "npm"}:
+                    "pub", "npm", "ohpm"}:
             return "high"
         # iOS 本体：embedded framework 里真有 Mach-O 二进制、
         # 或 bundle id 就是厂商命名空间，跟包名命中一个硬度。
@@ -205,6 +205,7 @@ class Match:
                         "gradle-shared", "maven-shared",
                         "gradle-test", "maven-test",
                         "pub-shared", "pub-dev", "npm-dev",
+                        "ohpm-name", "ohpm-dev",
                         "framework-shared", "static-lib-shared",
                         "dylib-shared", "framework-name",
                         "static-lib-name", "dylib-name"}) >= 2:
@@ -233,6 +234,10 @@ class Match:
                 return "high（Gradle/Maven 依赖清单命中）"
             if kinds & {"pub", "npm"}:
                 return "high（Flutter/RN 依赖清单命中）"
+            if "ohpm" in kinds:
+                return "high（鸿蒙依赖清单命中）"
+            if kinds & {"abc", "so"} and "abc" in kinds:
+                return "high（鸿蒙 abc 字符串 + .so 双证据）"
             if kinds & {"framework", "bundle-id", "static-lib",
                         "dylib"}:
                 return "high（iOS embedded framework 命中）"
@@ -255,8 +260,12 @@ class Match:
             return "medium（仅 test/debug 配置里声明，不进上架包，申报前请剔除）"
         if kinds == {"pub-shared"}:
             return "medium（仅友盟 common 件命中，请人工确认接的是哪个）"
-        if kinds & {"pub-dev", "npm-dev"}:
+        if kinds & {"pub-dev", "npm-dev", "ohpm-dev"}:
             return "medium（仅 dev 依赖里声明，不进上架包，申报前请剔除）"
+        if kinds == {"ohpm-name"}:
+            return "medium（仅鸿蒙包名沾品牌词，请人工确认是啥）"
+        if kinds == {"abc"}:
+            return "medium（仅鸿蒙 abc 字符串命中，请人工确认）"
         if kinds & {"framework-shared", "static-lib-shared",
                     "dylib-shared"}:
             return "medium（仅 iOS 共用基础库命中，请人工确认接的是哪个）"
@@ -1939,7 +1948,8 @@ _LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage",
                    "gradle", "gradle-shared", "gradle-test",
                    "maven", "maven-shared", "maven-test",
                    "pub", "pub-shared", "pub-dev",
-                   "npm", "npm-dev"}
+                   "npm", "npm-dev",
+                   "ohpm", "ohpm-name", "ohpm-dev"}
 
 
 def _is_lockfile_scan(matches, source_kind: str | None) -> bool:
@@ -1980,6 +1990,12 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 注意：embedded framework 里没匹配到已知 SDK，不等于"
                 "没接——静态链接进主二进制的 SDK 这里看不见，申报前请"
                 "结合锁文件和工程核对。")
+        elif source_kind == "harmony":
+            lines.append(
+                "> 注意：鸿蒙本体只认 .so 文件名和 abc 字符串里的"
+                "包名前缀，纯 ArkTS 实现、或字符串被混淆的 SDK "
+                "会漏报，「未检测到」不等于没集成，申报前请结合"
+                "oh-package.json5 核对。")
         else:
             lines.append(
                 "> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
@@ -2029,6 +2045,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 这是扫 iOS 本体的结果：embedded framework 在包里"
                 "基本就是真链进去了；但静态链接进主二进制的 SDK "
                 "这里看不见，没报出来的不等于没接。")
+        if source_kind == "harmony":
+            lines.append(
+                "> 这是扫鸿蒙本体的结果：abc 只有字符串没有类定义"
+                "表，单独命中只给 medium；纯 ArkTS 的 SDK 可能"
+                "整片漏报，没报出来的不等于没接。")
         if any(m.sdk["id"] in allowed for m in matches):
             lines.append(
                 "> allowlisted 的 SDK 只是不触发 --fail-on，照样在包里、"
@@ -2404,7 +2425,7 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
     # Info.plist 才比，不然拿 ipa 对 xcframework 会把整串
     # 用途报成「新增权限」
     perm_ok = old.kind == new.kind and (
-        old.kind in ("apk", "archive")
+        old.kind in ("apk", "archive", "harmony")
         or (old.kind == "iosbin" and old.permissions_known
             and new.permissions_known))
     return DiffResult(

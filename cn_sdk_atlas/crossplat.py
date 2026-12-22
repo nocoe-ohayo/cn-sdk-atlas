@@ -393,6 +393,7 @@ def _sniff_kind(path: Path) -> str | None:
         return "package-lock.json"
     stripped = text.lstrip()
     if stripped.startswith("{") and '"dependencies"' in text \
+            and "modelVersion" not in text \
             and ('"name"' in text or '"version"' in text):
         return "package.json"
     if re.search(r"^name:\s*\S+", text, re.M) \

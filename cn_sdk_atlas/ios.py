@@ -415,6 +415,11 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                             find_cross_files,
                             scan_cross_file_detailed)
     from .crossplat import _sniff_kind as _cross_sniff
+    from .harmony import (MAX_HARMONY_IN_DIR, _OhpmCollector,
+                          _PARSERS as _OH_PARSERS, _read_oh_package,
+                          find_harmony_files, harmony_file_kind,
+                          scan_harmony_detailed)
+    from .harmony import _sniff_kind as _harmony_sniff
     p = Path(path)
     if p.is_dir() and (ios_binary_kind(p) in
                        ("xcframework", "framework", "app")
@@ -426,9 +431,15 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         ios_files = find_lockfiles(p)
         dep_files = find_dep_files(p)
         cross_files = find_cross_files(p)
+        harmony_files = find_harmony_files(p)
+        oh_manifests = [f for f in harmony_files
+                        if f.name in _OH_PARSERS]
+        har_files = [f for f in harmony_files
+                     if f.suffix.lower() == ".har"]
         archives = find_archives(p)
         ios_bundles = find_ios_binaries(p)
         if not ios_files and not dep_files and not cross_files \
+                and not oh_manifests and not har_files \
                 and not archives and not ios_bundles:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
@@ -436,9 +447,10 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 "Cartfile.resolved / gradle.lockfile / "
                 "build.gradle / libs.versions.toml / pom.xml / "
                 "pubspec.lock / package.json / yarn.lock / "
-                "local .aar/.jar/.xcframework/.framework)")
+                "oh-package.json5 / local .aar/.jar/"
+                ".xcframework/.framework/.har)")
         result = None
-        if ios_files or dep_files or cross_files:
+        if ios_files or dep_files or cross_files or oh_manifests:
             col = _Collector(sdks)
             if len(ios_files) > MAX_LOCKFILES_IN_DIR:
                 col.warnings.append(
@@ -470,7 +482,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                             count_catalog_refs=not has_catalog)
                     else:
                         _DEP_PARSERS[f.name](text, dep_col, f.name)
-                if cross_files:
+                if cross_files or oh_manifests:
                     dep_col.flush_warnings()
                 else:
                     result = dep_col.result()
@@ -489,8 +501,23 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 for f in cross_files:
                     _CROSS_PARSERS[f.name](
                         _read_cross_file(f), cross_col, f.name)
-                result = cross_col.result()
-            elif not dep_files:
+                if oh_manifests:
+                    pass  # result 等鸿蒙清单并完再出，collector 共用
+                else:
+                    result = cross_col.result()
+            if oh_manifests:
+                oh_col = _OhpmCollector(sdks)
+                oh_col.inner = col
+                for f in oh_manifests[:MAX_HARMONY_IN_DIR]:
+                    _OH_PARSERS[f.name](
+                        _read_oh_package(f), oh_col, f.name)
+                if len(oh_manifests) > MAX_HARMONY_IN_DIR:
+                    col.warnings.append(
+                        f"目录里找到 {len(oh_manifests)} 份鸿蒙清单，"
+                        f"只扫前 {MAX_HARMONY_IN_DIR} 份，"
+                        "结果可能不完整。")
+                result = oh_col.result()
+            elif not dep_files and not cross_files:
                 result = col.result()
         # 本地本体（aar/jar + xcframework/framework）跟清单
         # 合并扫，口径一样：一个坏的不连累整目录、证据带
@@ -498,7 +525,9 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         local = [(f, scan_archive_detailed, "archive")
                  for f in archives[:MAX_ARCHIVES_IN_DIR]] + \
             [(f, scan_ios_binary_detailed, "iosbin")
-             for f in ios_bundles[:MAX_IOS_BUNDLES_IN_DIR]]
+             for f in ios_bundles[:MAX_IOS_BUNDLES_IN_DIR]] + \
+            [(f, scan_harmony_detailed, "harmony")
+             for f in har_files[:MAX_HARMONY_IN_DIR]]
         warns = []
         if len(archives) > MAX_ARCHIVES_IN_DIR:
             warns.append(
@@ -526,14 +555,30 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         if warns and result is not None:
             result.warnings.extend(warns)
         return result
-    if lockfile_kind(p) or _sniff_kind(p):
+    # 先按文件名/后缀认完，再靠内容嗅探：oh-package.json5
+    # 的内容长得像 package.json，嗅探抢先就会认错
+    if lockfile_kind(p):
         return scan_lockfile_detailed(p, sdks)
-    if dep_file_kind(p) or _dep_sniff(p):
+    if dep_file_kind(p):
         return scan_dep_file_detailed(p, sdks)
-    if cross_file_kind(p) or _cross_sniff(p):
+    if cross_file_kind(p):
         return scan_cross_file_detailed(p, sdks)
-    if ios_binary_kind(p) or _iosbin_sniff(p):
+    if harmony_file_kind(p):
+        return scan_harmony_detailed(p, sdks)
+    if ios_binary_kind(p):
         return scan_ios_binary_detailed(p, sdks)
-    if archive_kind(p) or _archive_sniff(p):
+    if archive_kind(p):
+        return scan_archive_detailed(p, sdks)
+    if _sniff_kind(p):
+        return scan_lockfile_detailed(p, sdks)
+    if _dep_sniff(p):
+        return scan_dep_file_detailed(p, sdks)
+    if _cross_sniff(p):
+        return scan_cross_file_detailed(p, sdks)
+    if _harmony_sniff(p):
+        return scan_harmony_detailed(p, sdks)
+    if _iosbin_sniff(p):
+        return scan_ios_binary_detailed(p, sdks)
+    if _archive_sniff(p):
         return scan_archive_detailed(p, sdks)
     return scan_apk_detailed(p, sdks, collect_domains=collect_domains)
