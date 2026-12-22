@@ -62,12 +62,26 @@ Detected 5 SDK(s). / 共检测到 5 个 SDK。
 ```bash
 python3 -m cn_sdk_atlas scan app.apk --format declaration
 python3 -m cn_sdk_atlas scan app.aab --format declaration   # aab 一样
+python3 -m cn_sdk_atlas scan app.apk --format csv -o 申报.csv  # 同一张表，粘 Excel 用
+python3 -m cn_sdk_atlas scan app.apk --format tsv           # 或者 tsv 直接粘，和浏览器版逐字一致
 python3 -m cn_sdk_atlas scan app.apk --format json          # 给程序吃的
 python3 -m cn_sdk_atlas scan app.apk -o report.md           # 写文件，不会覆盖 apk 和数据集本身
 python3 -m cn_sdk_atlas scan app.apk --fail-on medium       # CI 用，medium 以上直接 exit 1
 python3 -m cn_sdk_atlas scan app.apk --no-unknown           # 不看未知包名前缀候选
 python3 -m cn_sdk_atlas list                               # 数据集里都有啥
 ```
+
+csv/tsv 就是申报表那六栏。低置信候选空一行隔离在后面，重复一遍表头。确认完哪行是真的，整行剪上去。格子以 `= + - @` 开头的会加单引号掐掉，不然粘进 Excel 被当公式算，厂商名里塞个 `=2+2` 就能坑你。
+
+CI 里还有个烦人的事。已知 SDK 天天让 `--fail-on` 红，红久了就没人看了。放行它：
+
+```bash
+python3 -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush,umeng-analytics
+python3 -m cn_sdk_atlas scan app.apk --fail-on high --allow-file allow.txt  # 一行一个 id，# 是注释
+python3 -m cn_sdk_atlas diff old.apk new.apk --fail-on-change --allow jpush
+```
+
+放行只是不触发门禁。报告里照样有它，申报表里还标着「allowlisted，仍需申报」。藏起来才是坑，申报漏了商店照样打回来。id 写错直接报错 exit 2，不静默忽略，拼错一个字母以为放行了、其实没有，这种事别发生。diff 里放行一个 SDK，它顺手带进来的新权限、新域名照样红。放行 SDK 不等于放行权限。
 
 exit code：0 正常，1 是 `--fail-on` 触发了，2 是参数/文件/数据集出错。
 
@@ -130,6 +144,16 @@ cn-sdk-atlas sbom app.apk -o sbom.json           # 写文件
 
 版本字段没有。SDK 的确切版本指纹扫不出来，编一个进去，下游拿假版本对 CVE，比没有更糟。Dependency-Track 那类工具吃这份 SBOM 没问题，但它本质还是指纹匹配的结果，不是构建系统给的依赖清单，别当实锤用。当库用就是 `to_cyclonedx(matches, "app.apk")` / `to_spdx(...)`。
 
+## 喂给 code scanning：sarif
+
+`--fail-on` 只能让 CI 红一下。红完还得翻日志找是哪个 SDK。SARIF 喂给 GitHub code scanning 之后，每条检出是一条 alert，PR 里直接看：
+
+```bash
+cn-sdk-atlas scan app.apk --format sarif -o results.sarif
+```
+
+level 按置信度分。high 是 error，medium 是 warning，low 候选只是 note。共用 meta-key 的候选不配吓人。未知包前缀也进，note 级、单独一条规则，意思是「去看看这是啥」，不是结论。扫描警告进 notifications，半个包没扫到不能在 code scanning 上装一片绿。allowlist 的 SDK 带 suppressions 标记，alert 还在，只是标了已确认接受。当库用是 `to_sarif(matches, "app.apk")`。
+
 ## 先把丑话说前面
 
 指纹是我从各家公开接入文档里一条条抠的。文档会过期，包名会改版。所以扫到 = 大概率在里面，不是证据。没扫到也不等于没接。
@@ -187,7 +211,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 182 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 200 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

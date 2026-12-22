@@ -46,6 +46,7 @@ dex/apk/jar/.so 可能是动态加载的插件，不算证据但要警告，
 结果带 evidence + confidence，让人自己判断，申报前人工核对。
 """
 
+import csv
 import io
 import json
 import re
@@ -1824,7 +1825,9 @@ def _unknown_section(candidates: list[dict]) -> list[str]:
 
 def to_markdown(matches: list[Match], apk_name: str = "",
                 warnings: list[str] | None = None,
-                unknown: list[dict] | None = None) -> str:
+                unknown: list[dict] | None = None,
+                allowed: set[str] | None = None) -> str:
+    allowed = allowed or set()
     lines: list[str] = []
     title = f"SDK scan: {_esc(apk_name)}" if apk_name else "SDK scan"
     lines.append(f"## {title}")
@@ -1848,7 +1851,7 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                     _esc(name),
                     _esc(s["vendor"]),
                     _esc(s["category"]),
-                    m.confidence,
+                    m.confidence + (" (allowlisted)" if s["id"] in allowed else ""),
                     _esc(", ".join(m.evidence)),
                     _esc(", ".join(s.get("data_types", []))),
                 )
@@ -1865,6 +1868,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
             "> Fingerprint match only — verify before filing store privacy declarations. "
             "指纹匹配仅供参考，申报前请人工核对。"
         )
+        if any(m.sdk["id"] in allowed for m in matches):
+            lines.append(
+                "> allowlisted 的 SDK 只是不触发 --fail-on，照样在包里、"
+                "照样要申报，别当没检出。"
+            )
         if any(m.sdk["category"] == "hardening" for m in matches):
             lines.append(
                 "> ⚠️ Hardening detected: dex may be encrypted, package-name-only "
@@ -1880,10 +1888,14 @@ def to_markdown(matches: list[Match], apk_name: str = "",
 
 
 def to_json(matches: list[Match], warnings: list[str] | None = None,
-            unknown: list[dict] | None = None) -> str:
+            unknown: list[dict] | None = None,
+            allowed: set[str] | None = None) -> str:
+    allowed = allowed or set()
     payload = [
         {
             "id": m.sdk["id"],
+            # 只在真用了 allowlist 时加这个字段，没用的人输出不变
+            **({"allowed": m.sdk["id"] in allowed} if allowed else {}),
             "name_zh": m.sdk["name_zh"],
             "name_en": m.sdk["name_en"],
             "vendor": m.sdk["vendor"],
@@ -1963,9 +1975,68 @@ def _privacy_cell(sdk: dict) -> str:
     return f"{url}（厂商隐私门户，非 SDK 专属页，请核对）"
 
 
+# 申报表六栏。Markdown / CSV / TSV 和浏览器版共用这一份，
+# 各写各的迟早有一边口径漂移（测试拿 TSV 和 JS 版逐字对拍）。
+DECLARATION_HEADER = ["SDK 名称", "提供方", "使用目的",
+                      "收集个人信息类型", "隐私政策链接", "检测置信度"]
+
+
+def _declaration_row(m: Match, allowed: set[str] | None = None) -> list[str]:
+    s = m.sdk
+    types = "、".join(DATA_TYPE_ZH.get(t, t) for t in s.get("data_types", []))
+    label = m.confidence_label
+    if allowed and s["id"] in allowed:
+        # allowlist 只免 --fail-on。申报表里不标出来，抄表的人
+        # 容易以为这行不用报了——它在包里，该报还得报。
+        label += "（allowlisted，仍需申报）"
+    return [s["name_zh"], s["vendor"], s.get("purpose") or "待补充",
+            types, _privacy_cell(s), label]
+
+
+def _sheet_cell(text: str) -> str:
+    # 表格版的格子：tab/换行能伪造整行，先压成空格；以 = + - @
+    # 开头的格子粘进 Excel 会被当公式执行（CSV 公式注入），
+    # 前导空格也挡不住，一起加单引号掐掉。和浏览器版 tsvCell 一致。
+    s = _CTRL.sub(" ", str(text))
+    return "'" + s if re.match(r" *[=+\-@]", s) else s
+
+
+def _declaration_sheet_rows(matches, allowed=None) -> list[list[str]]:
+    confirmed = [m for m in matches if m.confidence != "low"]
+    candidates = [m for m in matches if m.confidence == "low"]
+    rows = [list(DECLARATION_HEADER)]
+    rows += [_declaration_row(m, allowed) for m in confirmed]
+    if candidates:
+        # 低置信空一行隔离在后、重复表头：确认完哪行是真的，
+        # 整行剪上去就行，不用重新抄
+        rows.append([])
+        rows.append(["待人工确认（低置信候选，勿直接申报）"])
+        rows.append(list(DECLARATION_HEADER))
+        rows += [_declaration_row(m, allowed) for m in candidates]
+    return rows
+
+
+def to_declaration_tsv(matches: list[Match],
+                       allowed: set[str] | None = None) -> str:
+    """申报表 TSV 版，粘进 Excel / 在线表格。和浏览器版逐字一致。"""
+    return "\n".join("\t".join(_sheet_cell(c) for c in row)
+                     for row in _declaration_sheet_rows(matches, allowed)) + "\n"
+
+
+def to_declaration_csv(matches: list[Match],
+                       allowed: set[str] | None = None) -> str:
+    """申报表 CSV 版。逗号/引号走 csv 模块正经引用，别自己拼。"""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    for row in _declaration_sheet_rows(matches, allowed):
+        writer.writerow([_sheet_cell(c) for c in row])
+    return buf.getvalue()
+
+
 def to_declaration(matches: list[Match], apk_name: str = "",
                    warnings: list[str] | None = None,
-                   unknown: list[dict] | None = None) -> str:
+                   unknown: list[dict] | None = None,
+                   allowed: set[str] | None = None) -> str:
     """生成工信部/应用商店隐私申报用的第三方 SDK 清单（Markdown 表格）。
 
     申报表通用五栏：SDK 名称 / 提供方 / 使用目的 / 收集个人信息类型 /
@@ -1986,15 +2057,11 @@ def to_declaration(matches: list[Match], apk_name: str = "",
                      "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
         lines.append("")
     else:
-        lines.append("| SDK 名称 | 提供方 | 使用目的 | 收集个人信息类型 | 隐私政策链接 | 检测置信度 |")
+        lines.append("| " + " | ".join(DECLARATION_HEADER) + " |")
         lines.append("|---|---|---|---|---|---|")
         for m in confirmed:
-            s = m.sdk
-            types = "、".join(DATA_TYPE_ZH.get(t, t) for t in s.get("data_types", []))
-            lines.append("| {} | {} | {} | {} | {} | {} |".format(
-                _esc(s["name_zh"]), _esc(s["vendor"]),
-                _esc(s.get("purpose") or "待补充"), _esc(types),
-                _esc(_privacy_cell(s)), _esc(m.confidence_label)))
+            lines.append("| " + " | ".join(
+                _esc(c) for c in _declaration_row(m, allowed)) + " |")
         lines.append("")
     if candidates:
         lines.append("### 待人工确认（低置信候选，勿直接申报）")
@@ -2004,7 +2071,7 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         lines.append("")
         for m in candidates:
             lines.append(f"- {_esc(m.sdk['name_zh'])}（{_esc(m.sdk['vendor'])}）"
-                         f"— 置信度 {_esc(m.confidence_label)}")
+                         f"— 置信度 {_esc(_declaration_row(m, allowed)[5])}")
         lines.append("")
     if any(m.sdk["category"] == "hardening" for m in matches):
         lines.append("> ⚠️ 检测到加固：dex 可能已加密，只靠包名识别的 SDK 会漏报，"

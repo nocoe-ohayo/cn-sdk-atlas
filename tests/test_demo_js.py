@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from cn_sdk_atlas import load_dataset, to_declaration
+from cn_sdk_atlas import (load_dataset, to_declaration,
+                          to_declaration_tsv)
 from cn_sdk_atlas.detector import Match
 from tests.apkutil import build_axml, make_apk
 
@@ -120,6 +121,10 @@ console.log(JSON.stringify({
         self.assertIn("github.com/nocoe-ohayo/cn-sdk-atlas/issues/new",
                       r["issueUrl"])
 
+        # TSV：浏览器版和 CLI 版逐字一致，网页复制的和命令行吐的
+        # 不能是两套口径
+        self.assertEqual(r["tsv"], to_declaration_tsv(
+            [Match(sdk=sdks[i], evidence=ev) for i, ev in cases]))
         # TSV：六栏表头、正式清单在前、低置信隔离在后
         main, _, tail = r["tsv"].partition("待人工确认（低置信候选，勿直接申报）")
         self.assertTrue(main.startswith(

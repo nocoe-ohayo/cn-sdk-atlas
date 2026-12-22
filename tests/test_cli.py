@@ -59,6 +59,84 @@ class TestCli(unittest.TestCase):
             self.assertEqual(main(["scan", str(apk), "--fail-on", "medium"]), 0)
             self.assertEqual(main(["scan", str(apk), "--fail-on", "low"]), 1)
 
+    def test_allow_known_sdk_does_not_trip_fail_on(self):
+        with TemporaryDirectory() as td:
+            apk = self._apk(
+                td, descriptors=["Lcom/umeng/analytics/MobclickAgent;",
+                                  "Lcn/jpush/android/api/JPushInterface;"])
+            # 只放行一个，另一个照样红
+            self.assertEqual(main(["scan", str(apk), "--fail-on", "high",
+                                   "--allow", "umeng-analytics"]), 1)
+            # 逗号分隔 + 重复 --allow 都行
+            self.assertEqual(main(["scan", str(apk), "--fail-on", "high",
+                                   "--allow", "umeng-analytics,jpush"]), 0)
+            self.assertEqual(main(["scan", str(apk), "--fail-on", "high",
+                                   "--allow", "umeng-analytics",
+                                   "--allow", "jpush"]), 0)
+
+    def test_allow_file_with_comments(self):
+        with TemporaryDirectory() as td:
+            apk = self._apk(
+                td, descriptors=["Lcom/umeng/analytics/MobclickAgent;"])
+            allow = Path(td) / "allow.txt"
+            allow.write_text("# 已申报\numeng-analytics  # 友盟\n\n",
+                             encoding="utf-8")
+            self.assertEqual(main(["scan", str(apk), "--fail-on", "high",
+                                   "--allow-file", str(allow)]), 0)
+
+    def test_allow_unknown_id_is_error_not_silent(self):
+        # id 拼错静默忽略 = 以为放行了其实没有，CI 红得莫名其妙
+        with TemporaryDirectory() as td:
+            apk = self._apk(td, descriptors=["Lcom/example/Main;"])
+            self.assertEqual(main(["scan", str(apk),
+                                   "--allow", "umeng-analytic"]), 2)
+            self.assertEqual(main(["scan", str(apk), "--allow-file",
+                                   str(Path(td) / "nope.txt")]), 2)
+
+    def test_allow_output_refuses_to_overwrite_allow_file(self):
+        with TemporaryDirectory() as td:
+            apk = self._apk(td, descriptors=["Lcom/example/Main;"])
+            allow = Path(td) / "allow.txt"
+            allow.write_text("jpush\n", encoding="utf-8")
+            rc = main(["scan", str(apk), "--allow-file", str(allow),
+                       "-o", str(allow)])
+            self.assertEqual(rc, 2)
+            self.assertEqual(allow.read_text(encoding="utf-8"), "jpush\n")
+
+    def test_scan_csv_tsv_sarif_formats(self):
+        with TemporaryDirectory() as td:
+            apk = self._apk(
+                td, descriptors=["Lcn/jpush/android/api/JPushInterface;"])
+            for fmt, needle in (("csv", "SDK 名称,提供方"),
+                                ("tsv", "SDK 名称\t提供方"),
+                                ("sarif", '"version": "2.1.0"')):
+                out = Path(td) / f"out.{fmt}"
+                rc = main(["scan", str(apk), "--format", fmt,
+                           "-o", str(out)])
+                self.assertEqual(rc, 0, fmt)
+                text = out.read_text(encoding="utf-8")
+                self.assertIn(needle, text, fmt)
+                self.assertIn("极光推送" if fmt != "sarif" else "jpush",
+                              text, fmt)
+            sarif = json.loads((Path(td) / "out.sarif").read_text(
+                encoding="utf-8"))
+            self.assertEqual(
+                sarif["runs"][0]["results"][0]["ruleId"], "jpush")
+
+    def test_diff_allow_added_sdk_but_not_permission(self):
+        with TemporaryDirectory() as td:
+            old = Path(td) / "old.apk"
+            new = Path(td) / "new.apk"
+            make_apk(old, descriptors=["Lcom/example/Main;"])
+            make_apk(new, descriptors=[
+                "Lcom/example/Main;",
+                "Lcn/jpush/android/api/JPushInterface;"])
+            self.assertEqual(main(["diff", str(old), str(new),
+                                   "--fail-on-change"]), 1)
+            self.assertEqual(main(["diff", str(old), str(new),
+                                   "--fail-on-change",
+                                   "--allow", "jpush"]), 0)
+
     def test_bad_dataset_friendly_error(self):
         with TemporaryDirectory() as td:
             apk = self._apk(td, descriptors=["Lcom/example/Main;"])

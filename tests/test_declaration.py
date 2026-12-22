@@ -1,6 +1,9 @@
+import csv
+import io
 import unittest
 
-from cn_sdk_atlas import load_dataset, to_declaration
+from cn_sdk_atlas import (load_dataset, to_declaration,
+                          to_declaration_csv, to_declaration_tsv)
 from cn_sdk_atlas.detector import Match
 
 
@@ -59,6 +62,75 @@ class TestDeclaration(unittest.TestCase):
 
     def test_empty(self):
         self.assertIn("未检测到可确认的第三方 SDK", to_declaration([]))
+
+
+class TestDeclarationSheet(unittest.TestCase):
+    def _cand(self):
+        return _match("janalytics", ["meta:JPUSH_APPKEY",
+                                     "meta-shared:JPUSH_APPKEY (ambiguous, also matches jpush)"])
+
+    def test_tsv_six_columns_low_isolated(self):
+        out = to_declaration_tsv(
+            [_match("jpush", ["package:cn.jpush.android"]), self._cand()])
+        main, _, tail = out.partition("待人工确认（低置信候选，勿直接申报）")
+        rows = [r.split("\t") for r in main.strip().splitlines()]
+        self.assertEqual(rows[0], ["SDK 名称", "提供方", "使用目的",
+                                   "收集个人信息类型", "隐私政策链接",
+                                   "检测置信度"])
+        self.assertEqual(len(rows[1]), 6)
+        self.assertIn("极光推送", main)
+        self.assertNotIn("极光统计", main)
+        self.assertIn("极光统计", tail)
+        self.assertTrue(out.endswith("\n"))
+
+    def test_csv_round_trips_through_csv_reader(self):
+        out = to_declaration_csv(
+            [_match("jpush", ["package:cn.jpush.android"]), self._cand()])
+        rows = list(csv.reader(io.StringIO(out)))
+        self.assertEqual(rows[0][0], "SDK 名称")
+        self.assertEqual(rows[1][0], "极光推送")
+        self.assertEqual(len(rows[1]), 6)
+        # 低置信隔离：空行 + 标题 + 重复表头 + 候选行
+        self.assertEqual(rows[2], [])
+        self.assertIn("待人工确认", rows[3][0])
+        self.assertEqual(rows[4][0], "SDK 名称")
+        self.assertEqual(rows[5][0], "极光统计")
+
+    def test_csv_quotes_commas_and_quotes(self):
+        # 厂商名里塞逗号引号，拼字符串的 CSV 会劈列，csv 模块不会
+        sdk = dict(_match("jpush", ["package:cn.jpush.android"]).sdk)
+        sdk["vendor"] = 'a,"b",c'
+        out = to_declaration_csv([Match(sdk=sdk,
+                                        evidence=["package:cn.jpush.android"])])
+        rows = list(csv.reader(io.StringIO(out)))
+        self.assertEqual(rows[1][1], 'a,"b",c')
+        self.assertEqual(len(rows[1]), 6)
+
+    def test_sheet_formula_injection_neutralized(self):
+        # =2+2 粘进 Excel 会被当公式算，tab/换行能伪造整行
+        sdk = dict(_match("jpush", ["package:cn.jpush.android"]).sdk)
+        sdk.update(name_zh="=2+2", vendor="v\tx", purpose="p\nq")
+        m = Match(sdk=sdk, evidence=["package:cn.jpush.android"])
+        for out in (to_declaration_tsv([m]), to_declaration_csv([m])):
+            self.assertIn("'=2+2", out)
+            self.assertNotIn("v\tx", out)
+            self.assertEqual(len(out.strip().splitlines()), 2)
+        # 前导空格也挡不住 Excel 认公式
+        sdk["name_zh"] = "  @SUM(A1)"
+        self.assertIn("'  @SUM(A1)", to_declaration_tsv([m]))
+
+    def test_allowed_row_still_present_and_marked(self):
+        # allowlist 只免 CI 门禁，申报表里行不能消失、还得标明仍需申报
+        ms = [_match("jpush", ["package:cn.jpush.android"])]
+        for out in (to_declaration_tsv(ms, {"jpush"}),
+                    to_declaration_csv(ms, {"jpush"}),
+                    to_declaration(ms, allowed={"jpush"})):
+            self.assertIn("极光推送", out)
+            self.assertIn("allowlisted，仍需申报", out)
+
+    def test_empty_sheet_is_just_header(self):
+        self.assertEqual(len(to_declaration_tsv([]).strip().splitlines()), 1)
+        self.assertEqual(len(to_declaration_csv([]).strip().splitlines()), 1)
 
 
 if __name__ == "__main__":

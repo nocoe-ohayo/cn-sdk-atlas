@@ -4,7 +4,10 @@
     python -m cn_sdk_atlas scan app.apk
     python -m cn_sdk_atlas scan app.aab          # AAB 也行，靠内容认
     python -m cn_sdk_atlas scan app.apk --format json
+    python -m cn_sdk_atlas scan app.apk --format csv    # 申报表粘 Excel
+    python -m cn_sdk_atlas scan app.apk --format sarif  # GitHub code scanning
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
+    python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
     python -m cn_sdk_atlas sbom app.apk --format spdx -o sbom.json
@@ -23,11 +26,52 @@ from . import __version__
 from .detector import (
     _esc, default_dataset_path, diff_apks, diff_to_json,
     diff_to_markdown, load_dataset, scan_apk_detailed,
-    to_declaration, to_json, to_markdown,
+    to_declaration, to_declaration_csv, to_declaration_tsv,
+    to_json, to_markdown,
 )
+from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
 _CONF_RANK = {"low": 1, "medium": 2, "high": 3}
+
+
+def _add_allow_args(p):
+    p.add_argument(
+        "--allow", action="append", default=[], metavar="ID[,ID...]",
+        help="SDK id(s) already known/declared: still reported, but "
+             "don't trip --fail-on/--fail-on-change; repeatable "
+             "(已知 SDK 放行：照样报，只是不触发 CI 门禁，可重复)")
+    p.add_argument(
+        "--allow-file", metavar="PATH",
+        help="file with one allowed SDK id per line (# comments ok)")
+
+
+def _parse_allow(args, sdks) -> set[str] | None:
+    """解析 --allow/--allow-file。id 写错直接报错（返回 None）：
+    静默忽略的话，CI 该红还是红，你还以为放行了；反过来拼错
+    一个字母把真问题放过去更糟。"""
+    ids = []
+    for chunk in getattr(args, "allow", []) or []:
+        ids += [x.strip() for x in chunk.split(",") if x.strip()]
+    allow_file = getattr(args, "allow_file", None)
+    if allow_file:
+        try:
+            text = Path(allow_file).read_text(encoding="utf-8")
+        except OSError as e:
+            print(f"error: failed to read allow file: {_esc(str(e))}",
+                  file=sys.stderr)
+            return None
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].strip()
+            ids += [x.strip() for x in line.split(",") if x.strip()]
+    known = {s["id"] for s in sdks}
+    bad = sorted(set(ids) - known)
+    if bad:
+        print(f"error: unknown SDK id in --allow: {_esc(', '.join(bad))} "
+              f"(run 'cn-sdk-atlas list' to see valid ids)",
+              file=sys.stderr)
+        return None
+    return set(ids)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -44,7 +88,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_scan = sub.add_parser("scan", help="scan an APK/AAB and print a Markdown table")
     p_scan.add_argument("apk", help="path to .apk or .aab file")
-    p_scan.add_argument("--format", choices=["markdown", "json", "declaration"], default="markdown")
+    p_scan.add_argument("--format",
+                        choices=["markdown", "json", "declaration",
+                                 "csv", "tsv", "sarif"],
+                        default="markdown",
+                        help="csv/tsv: declaration table for spreadsheets; "
+                             "sarif: SARIF 2.1.0 for code scanning")
     p_scan.add_argument("-o", "--output", help="write result to file instead of stdout")
     p_scan.add_argument(
         "--fail-on", choices=["low", "medium", "high"], default=None,
@@ -55,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--no-unknown", action="store_true",
                         help="hide unknown package-prefix candidates "
                              "(不输出未知包前缀候选)")
+    _add_allow_args(p_scan)
 
     p_diff = sub.add_parser(
         "diff", help="compare two APK/AAB versions: SDK/permission/domain changes "
@@ -70,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         help="exit 1 if anything changed (CI gate; 有变化时退出码 1)")
     p_diff.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
+    _add_allow_args(p_diff)
 
     p_sbom = sub.add_parser(
         "sbom", help="export detected SDKs as an SBOM "
@@ -105,11 +156,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "sbom":
         return _sbom(args, sdks)
 
+    allowed = _parse_allow(args, sdks)
+    if allowed is None:
+        return 2
     apk = Path(args.apk)
     if not apk.exists():
         print(f"error: {_esc(str(apk))} not found", file=sys.stderr)
         return 2
-    if args.output and _would_overwrite(args.output, [apk], args.data):
+    inputs = [apk] + ([Path(args.allow_file)] if args.allow_file else [])
+    if args.output and _would_overwrite(args.output, inputs, args.data):
         print(f"error: refusing to overwrite input file {_esc(args.output)}",
               file=sys.stderr)
         return 2
@@ -124,9 +179,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"warning: {_esc(w)}", file=sys.stderr)
 
     out = {
-        "json": lambda: to_json(matches, warnings, unknown),
-        "declaration": lambda: to_declaration(matches, apk.name, warnings, unknown),
-    }.get(args.format, lambda: to_markdown(matches, apk.name, warnings, unknown))()
+        "json": lambda: to_json(matches, warnings, unknown, allowed),
+        "declaration": lambda: to_declaration(
+            matches, apk.name, warnings, unknown, allowed),
+        "csv": lambda: to_declaration_csv(matches, allowed),
+        "tsv": lambda: to_declaration_tsv(matches, allowed),
+        "sarif": lambda: to_sarif(matches, apk.name, warnings, unknown,
+                                  allowed),
+    }.get(args.format, lambda: to_markdown(
+        matches, apk.name, warnings, unknown, allowed))()
     if args.output:
         try:
             Path(args.output).write_text(out, encoding="utf-8")
@@ -135,9 +196,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"wrote {_esc(args.output)} ({len(matches)} SDKs)")
     else:
-        print(out)
+        # csv/tsv 自带结尾换行，print 再加一个粘进表格多一空行
+        sys.stdout.write(out if out.endswith("\n") else out + "\n")
     if args.fail_on and any(
-            _CONF_RANK[m.confidence] >= _CONF_RANK[args.fail_on] for m in matches):
+            _CONF_RANK[m.confidence] >= _CONF_RANK[args.fail_on]
+            for m in matches if m.sdk["id"] not in allowed):
         return 1
     return 0
 
@@ -162,12 +225,17 @@ def _would_overwrite(output, inputs, data) -> bool:
 
 
 def _diff(args, sdks) -> int:
+    allowed = _parse_allow(args, sdks)
+    if allowed is None:
+        return 2
     old, new = Path(args.old), Path(args.new)
     for f in (old, new):
         if not f.exists():
             print(f"error: {_esc(str(f))} not found", file=sys.stderr)
             return 2
-    if args.output and _would_overwrite(args.output, [old, new], args.data):
+    inputs = [old, new] + ([Path(args.allow_file)]
+                            if args.allow_file else [])
+    if args.output and _would_overwrite(args.output, inputs, args.data):
         print(f"error: refusing to overwrite input file {_esc(args.output)}",
               file=sys.stderr)
         return 2
@@ -189,9 +257,23 @@ def _diff(args, sdks) -> int:
               f"({len(diff.added)} added, {len(diff.removed)} removed SDKs)")
     else:
         print(out)
-    if args.fail_on_change and diff.has_changes:
+    if args.fail_on_change and _diff_gated(diff, allowed):
         return 1
     return 0
+
+
+def _diff_gated(diff, allowed: set[str]) -> bool:
+    """--fail-on-change 还红不红。allow 的 SDK 新增/移除/置信变化
+    不算，但权限、域名、未知前缀照样算——放行一个 SDK 不等于
+    放行它顺手带进来的定位权限。"""
+    return bool(
+        [m for m in diff.added if m.sdk["id"] not in allowed]
+        or [m for m in diff.removed if m.sdk["id"] not in allowed]
+        or [(o, n) for o, n in diff.changed
+            if n.sdk["id"] not in allowed]
+        or diff.permissions_added or diff.permissions_removed
+        or diff.domains_added or diff.domains_removed
+        or diff.unknown_added)
 
 
 if __name__ == "__main__":
