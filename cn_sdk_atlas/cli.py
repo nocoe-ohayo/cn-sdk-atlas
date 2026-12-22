@@ -16,6 +16,8 @@
     python -m cn_sdk_atlas scan my-app/             # 目录：清单+本地库合并扫
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
+    python -m cn_sdk_atlas scan app.apk --permissions   # 权限清单一起出，敏感的标出来
+    python -m cn_sdk_atlas scan app.apk --forbid-permission android.permission.CAMERA  # 有就 exit 1
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
     python -m cn_sdk_atlas check app.apk declared.csv  # 申报表对账，漏报 exit 1
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
@@ -36,7 +38,7 @@ from pathlib import Path
 from . import __version__
 from .detector import (
     _esc, default_dataset_path, diff_apks, diff_to_json,
-    diff_to_markdown, load_dataset,
+    diff_to_markdown, is_sensitive_permission, load_dataset,
     to_declaration, to_declaration_csv, to_declaration_tsv,
     to_json, to_markdown,
 )
@@ -142,6 +144,22 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--no-unknown", action="store_true",
                         help="hide unknown package-prefix candidates "
                              "(不输出未知包前缀候选)")
+    p_scan.add_argument(
+        "--permissions", action="store_true",
+        help="also list declared permissions / iOS usage "
+             "keys, sensitive ones flagged (markdown/"
+             "declaration/json only; 权限清单一起出)")
+    p_scan.add_argument(
+        "--forbid-permission", action="append", default=[],
+        metavar="PERM[,PERM...]",
+        help="exit 1 if this exact permission is declared; "
+             "repeatable (声明了这个权限就红，写全名)")
+    p_scan.add_argument(
+        "--fail-on-sensitive-permission",
+        action="store_true",
+        help="exit 1 if any sensitive permission "
+             "(location/camera/mic/...) is declared "
+             "(有敏感权限就红)")
     _add_allow_args(p_scan)
 
     p_diff = sub.add_parser(
@@ -292,18 +310,51 @@ def main(argv: list[str] | None = None) -> int:
     for w in warnings:
         print(f"warning: {_esc(w)}", file=sys.stderr)
 
+    forbidden = [x.strip() for chunk in args.forbid_permission
+                 for x in chunk.split(",") if x.strip()]
+    if args.forbid_permission and not forbidden:
+        print("error: --forbid-permission needs a permission "
+              "name (写全名，比如 android.permission.CAMERA)",
+              file=sys.stderr)
+        return 2
+    if args.permissions and args.format in ("csv", "tsv",
+                                            "sarif"):
+        # 这三种格式 schema 是死的，塞权限进去就把表/
+        # SARIF 弄坏了。要权限用 markdown/declaration/json
+        print(f"error: --permissions doesn't fit --format "
+              f"{args.format}; use markdown, declaration "
+              "or json", file=sys.stderr)
+        return 2
+    perm_gate = bool(forbidden) or \
+        args.fail_on_sensitive_permission
+    if perm_gate and not result.permissions_known:
+        # 权限看不见还让门禁过，等于没设。清单里没有
+        # 权限信息、Manifest 没解析出来，都不许假装干净
+        print("error: permission gate needs a package with "
+              "readable permissions (this input has none "
+              "or they could not be parsed); scan the "
+              "built .apk/.ipa/.hap instead of a lockfile",
+              file=sys.stderr)
+        return 2
+    perms = result.permissions if args.permissions else None
     out = {
-        "json": lambda: to_json(matches, warnings, unknown, allowed),
+        "json": lambda: to_json(
+            matches, warnings, unknown, allowed,
+            permissions=perms,
+            permissions_known=result.permissions_known,
+            source_kind=result.kind),
         "declaration": lambda: to_declaration(
             matches, apk.name, warnings, unknown, allowed,
-            source_kind=result.kind),
+            source_kind=result.kind, permissions=perms,
+            permissions_known=result.permissions_known),
         "csv": lambda: to_declaration_csv(matches, allowed),
         "tsv": lambda: to_declaration_tsv(matches, allowed),
         "sarif": lambda: to_sarif(matches, apk.name, warnings, unknown,
                                   allowed),
     }.get(args.format, lambda: to_markdown(
         matches, apk.name, warnings, unknown, allowed,
-        source_kind=result.kind))()
+        source_kind=result.kind, permissions=perms,
+        permissions_known=result.permissions_known))()
     if args.output:
         try:
             Path(args.output).write_text(out, encoding="utf-8")
@@ -317,6 +368,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.fail_on and any(
             _CONF_RANK[m.confidence] >= _CONF_RANK[args.fail_on]
             for m in matches if m.sdk["id"] not in allowed):
+        return 1
+    # 权限门禁跟 --allow 无关：放行一个 SDK 不等于放行
+    # 它带进来的相机权限，跟 diff 那边一个口径
+    hit = [p for p in forbidden if p in result.permissions]
+    if args.fail_on_sensitive_permission:
+        hit += [p for p in result.permissions
+                if is_sensitive_permission(p) and p not in hit]
+    if hit:
+        print("forbidden/sensitive permission declared: "
+              + _esc(", ".join(sorted(hit))), file=sys.stderr)
         return 1
     return 0
 

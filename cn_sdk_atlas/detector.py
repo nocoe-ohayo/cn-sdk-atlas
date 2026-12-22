@@ -1960,11 +1960,61 @@ def _is_lockfile_scan(matches, source_kind: str | None) -> bool:
     return any(m._kinds & _LOCKFILE_KINDS for m in matches)
 
 
+def is_sensitive_permission(permission: str) -> bool:
+    """定位/相机/录音那批。清单在下面 SENSITIVE_PERMISSIONS，
+    不求全：标了的是真敏感，没标的不代表没事。"""
+    return permission in SENSITIVE_PERMISSIONS
+
+
+def permissions_to_markdown(permissions: list[str],
+                            permissions_known: bool = True) -> str:
+    """单包的权限清单。以前权限只在 diff 里露面，扫一个包
+    想看它到底申请了啥还得自己翻 Manifest，解析明明已经
+    做完了，藏着没道理。
+
+    丑话：这是整个包合并后的声明，分不清哪个权限是哪个
+    SDK 申请的、哪个是你自己申请的，别硬往 SDK 头上安。
+    known=False 时空列表不等于没权限，明说。"""
+    perms = sorted(set(permissions))
+    sensitive = [p for p in perms if is_sensitive_permission(p)]
+    lines = [f"### 权限清单（{len(perms)} 个，"
+             f"敏感 {len(sensitive)} 个）", ""]
+    if not permissions_known:
+        lines += [
+            "> ⚠️ 这份输入没有可信的权限信息（依赖清单里"
+            "根本没有，或 Manifest/Info.plist 没解析出来），"
+            "上面这个数不算数，空着不等于没申请权限。"
+            "要权限清单，扫打好的包。",
+            ""]
+        return "\n".join(lines)
+    if not perms:
+        lines += ["没声明任何权限（uses-permission / "
+                  "Info.plist 用途串 / ohos 权限都没有）。", ""]
+        return "\n".join(lines)
+    # 敏感的排前面，申报时先看这批；怪包塞几百个权限
+    # 也别把报告刷爆，完整清单走 --format json
+    ordered = sensitive + [p for p in perms
+                           if p not in sensitive]
+    for p in ordered[:200]:
+        mark = " ⚠️敏感权限" if p in sensitive else ""
+        lines.append(f"- `{_esc(p)}`{mark}")
+    if len(ordered) > 200:
+        lines.append(f"- …等 {len(ordered)} 个，完整清单用 "
+                     "--format json --permissions 看")
+    lines += ["",
+              "> 权限是整个包合并后的声明，分不清哪个是"
+              "哪个 SDK 申请的、哪个是你自己申请的，"
+              "申报权限用途时自己对。", ""]
+    return "\n".join(lines)
+
+
 def to_markdown(matches: list[Match], apk_name: str = "",
                 warnings: list[str] | None = None,
                 unknown: list[dict] | None = None,
                 allowed: set[str] | None = None,
-                source_kind: str | None = None) -> str:
+                source_kind: str | None = None,
+                permissions: list[str] | None = None,
+                permissions_known: bool = True) -> str:
     allowed = allowed or set()
     lockfile = _is_lockfile_scan(matches, source_kind)
     lines: list[str] = []
@@ -2062,6 +2112,10 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "检测到加固：dex 可能已加密，只靠包名识别的 SDK 会漏报，"
                 "合规申报请扫加固前的包。"
             )
+    if permissions is not None:
+        lines.append("")
+        lines.append(permissions_to_markdown(
+            permissions, permissions_known).rstrip())
     for w in _warnings_of(matches, warnings):
         lines.append(f"> ⚠️ {_esc(w)}")
     lines.extend(_unknown_section(_unknown_of(matches, unknown)))
@@ -2071,7 +2125,10 @@ def to_markdown(matches: list[Match], apk_name: str = "",
 
 def to_json(matches: list[Match], warnings: list[str] | None = None,
             unknown: list[dict] | None = None,
-            allowed: set[str] | None = None) -> str:
+            allowed: set[str] | None = None,
+            permissions: list[str] | None = None,
+            permissions_known: bool = True,
+            source_kind: str | None = None) -> str:
     allowed = allowed or set()
     payload = [
         {
@@ -2096,6 +2153,24 @@ def to_json(matches: list[Match], warnings: list[str] | None = None,
     ]
     warns = _warnings_of(matches, warnings)
     cands = _unknown_of(matches, unknown)
+    if permissions is not None:
+        # 要了权限就包一层，字段齐全、顺序稳定，这份 json
+        # 存下来就是基线快照，之后 diff 能直接拿它当旧版
+        perms = sorted(set(permissions))
+        out = {"matches": payload,
+               "permissions": perms,
+               "sensitive_permissions": [
+                   p for p in perms
+                   if is_sensitive_permission(p)],
+               "permissions_known": permissions_known,
+               "warnings": warns}
+        if source_kind:
+            out["source_kind"] = source_kind
+        if cands:
+            out["unknown_prefixes"] = cands
+            out["unknown_issue_url"] = unknown_issue_url(cands)
+        return json.dumps(_clean(out), ensure_ascii=False,
+                          indent=2)
     if warns or cands:
         # 有警告/未知候选时包一层，别让调用方把不完整结果当完整清单；
         # 都没有保持原来的裸数组，老脚本不用改。
@@ -2221,7 +2296,9 @@ def to_declaration(matches: list[Match], apk_name: str = "",
                    warnings: list[str] | None = None,
                    unknown: list[dict] | None = None,
                    allowed: set[str] | None = None,
-                   source_kind: str | None = None) -> str:
+                   source_kind: str | None = None,
+                   permissions: list[str] | None = None,
+                   permissions_known: bool = True) -> str:
     """生成工信部/应用商店隐私申报用的第三方 SDK 清单（Markdown 表格）。
 
     申报表通用五栏：SDK 名称 / 提供方 / 使用目的 / 收集个人信息类型 /
@@ -2304,6 +2381,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
            for m in confirmed):
         lines.append("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
                      "申报前请换成该 SDK 官方政策页链接。")
+    if permissions is not None:
+        lines.append("")
+        lines.append(permissions_to_markdown(
+            permissions, permissions_known).rstrip())
     for w in _warnings_of(matches, warnings):
         lines.append(f"> ⚠️ {_esc(w)}")
     lines.extend(_unknown_section(_unknown_of(matches, unknown)))
@@ -2364,6 +2445,19 @@ SENSITIVE_PERMISSIONS = {
     "NSHealthUpdateUsageDescription",
     "NSFaceIDUsageDescription",
     "NSSpeechRecognitionUsageDescription",
+    "NSPhotoLibraryAddUsageDescription",
+    "NSLocationUsageDescription",
+    "NSBluetoothAlwaysUsageDescription",
+    "NSLocalNetworkUsageDescription",
+    # 鸿蒙 ohos.permission.*，同理，定位/相机/麦克风/
+    # 通讯录/通话记录这批先标上
+    "ohos.permission.LOCATION",
+    "ohos.permission.APPROXIMATELY_LOCATION",
+    "ohos.permission.CAMERA",
+    "ohos.permission.MICROPHONE",
+    "ohos.permission.READ_CONTACTS",
+    "ohos.permission.WRITE_CONTACTS",
+    "ohos.permission.READ_CALL_LOG",
 }
 
 

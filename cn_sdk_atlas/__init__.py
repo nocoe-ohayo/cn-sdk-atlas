@@ -7,6 +7,7 @@ from .detector import (
     diff_to_markdown, load_dataset, scan_aab, scan_aab_detailed,
     scan_apk, scan_apk_detailed,
     to_declaration, to_declaration_csv, to_declaration_tsv,
+    is_sensitive_permission, permissions_to_markdown,
     to_json, to_markdown, unknown_issue_body,
     unknown_issue_url,
 )
@@ -47,7 +48,7 @@ from .privacy import (build_privacy_report, privacy_to_json,
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.17.0"
+__version__ = "0.18.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -71,6 +72,8 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "diff_to_json", "to_markdown", "to_json",
            "to_declaration", "to_declaration_csv",
            "to_declaration_tsv", "to_sarif",
+           "is_sensitive_permission",
+           "permissions_to_markdown",
            "to_cyclonedx", "to_spdx", "build_privacy_report",
            "privacy_to_markdown", "privacy_to_json",
            "MatrixResult", "MatrixRow", "build_matrix",

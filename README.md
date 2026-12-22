@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -91,7 +91,21 @@ python3 -m cn_sdk_atlas diff old.apk new.apk --fail-on-change --allow jpush
 
 放行只是不触发门禁。报告里照样有它，申报表里还标着「allowlisted，仍需申报」。藏起来才是坑，申报漏了商店照样打回来。id 写错直接报错 exit 2，不静默忽略，拼错一个字母以为放行了、其实没有，这种事别发生。diff 里放行一个 SDK，它顺手带进来的新权限、新域名照样红。放行 SDK 不等于放行权限。
 
-exit code：0 正常，1 是 `--fail-on` 触发了，2 是参数/文件/数据集出错。
+权限这块以前藏着。解析早做完了，只在 diff 里露面，扫一个包想看它到底申请了啥还得自己翻 Manifest。现在直接出：
+
+```bash
+python3 -m cn_sdk_atlas scan app.apk --permissions
+python3 -m cn_sdk_atlas scan app.ipa --permissions --format declaration
+python3 -m cn_sdk_atlas scan app.apk --format json --permissions -o baseline.json
+python3 -m cn_sdk_atlas scan app.apk --forbid-permission android.permission.CAMERA
+python3 -m cn_sdk_atlas scan app.apk --fail-on-sensitive-permission
+```
+
+敏感的（定位、相机、录音、通讯录、ATT 那种，iOS 用途串和鸿蒙 `ohos.permission.*` 也算）排前面标出来。`--forbid-permission` 写全名、逗号分隔、能重复，声明了就 exit 1；`--fail-on-sensitive-permission` 是有敏感权限就红。跟 `--allow` 无关，放行一个 SDK 不等于放行它带进来的相机权限。csv/tsv/sarif 的格式是死的，塞不进权限，要了直接报错，不把表弄坏。
+
+丑话：权限是整个包合并后的声明，分不清哪个是哪个 SDK 申请的、哪个是你自己申请的，别硬往某个 SDK 头上安，申报权限用途时自己对。扫的是依赖清单这种根本没权限信息的，清单那节会明说看不见，空着不等于没申请；这时候设权限门禁直接 exit 2——看不见还让门禁过，等于没设。json 版带 `permissions`/`sensitive_permissions`/`permissions_known`，存下来就是一份基线快照。
+
+exit code：0 正常，1 是 `--fail-on` 或权限门禁触发了，2 是参数/文件/数据集出错。
 
 也能当库用：
 
@@ -408,7 +422,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 367 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 382 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
