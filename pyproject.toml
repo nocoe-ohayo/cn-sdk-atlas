@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cn-sdk-atlas"
-version = "0.18.0"
+version = "0.19.0"
 description = "which chinese sdks are inside an apk/aab/ipa, a lockfile (cocoapods/gradle/flutter/npm) or a local aar/jar/xcframework? fingerprint list + declaration table"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"

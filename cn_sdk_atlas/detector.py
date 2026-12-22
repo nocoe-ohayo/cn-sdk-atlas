@@ -174,6 +174,12 @@ class Match:
         # 只有一种弱证据是 medium；纯共用 meta-key 分不清兄弟 SDK
         # 的是候选不是结论，给 low。
         kinds = self._kinds
+        # 基线快照里记的置信度以快照为准：规则后来改了，
+        # 拿新规则重算旧快照会凭空 diff 出变化来
+        for e in self.evidence:
+            if e.startswith("snapshot:") and \
+                    e[9:] in ("high", "medium", "low"):
+                return e[9:]
         if "meta-shared" in kinds and kinds <= {"meta", "meta-shared"}:
             return "low"
         if kinds & {"package", "manifest-class"}:
@@ -221,6 +227,8 @@ class Match:
         """
         kinds = self._kinds
         conf = self.confidence
+        if "snapshot" in kinds:
+            return f"{conf}（基线快照记录）"
         if conf == "low":
             return "low（共用 meta-key 候选）"
         if conf == "high":
@@ -297,6 +305,14 @@ class ScanResult:
     # 输出措辞和 diff 的权限口径靠它分，清单里没有权限信息
     # 不等于没申请权限。
     kind: str = "apk"
+    # kind="snapshot" 时（diff 拿上次 scan 的 json 当旧版），
+    # 快照当初扫的是哪类输入。权限能不能比靠它：拿 ipa 的
+    # 快照对 apk，权限命名空间都不一样，比了全是假变化。
+    snapshot_source_kind: str | None = None
+    # 快照里没记域名/未知前缀时是 False，diff 跳过那两块，
+    # 不拿「没记」当「没有」。真扫的包恒为 True。
+    domains_known: bool = True
+    unknown_known: bool = True
 
 
 class MatchList(list):
@@ -2128,7 +2144,8 @@ def to_json(matches: list[Match], warnings: list[str] | None = None,
             allowed: set[str] | None = None,
             permissions: list[str] | None = None,
             permissions_known: bool = True,
-            source_kind: str | None = None) -> str:
+            source_kind: str | None = None,
+            domains: list[str] | None = None) -> str:
     allowed = allowed or set()
     payload = [
         {
@@ -2166,8 +2183,12 @@ def to_json(matches: list[Match], warnings: list[str] | None = None,
                "warnings": warns}
         if source_kind:
             out["source_kind"] = source_kind
+        if domains is not None:
+            out["domains"] = sorted(set(domains))
+        # 快照模式下未知前缀恒写（空也写）：不写的话之后
+        # diff 分不清「当时没有」还是「当时没记」
+        out["unknown_prefixes"] = cands
         if cands:
-            out["unknown_prefixes"] = cands
             out["unknown_issue_url"] = unknown_issue_url(cands)
         return json.dumps(_clean(out), ensure_ascii=False,
                           indent=2)
@@ -2478,6 +2499,8 @@ class DiffResult:
     permissions_known: bool = True
     domains_added: list[str] = field(default_factory=list)
     domains_removed: list[str] = field(default_factory=list)
+    # 快照没记域名时 False，那块跳过，不拿没记当没有
+    domains_known: bool = True
     # 新版确认 SDK（非 low 候选）带来的、旧版没有的数据类型，
     # 和反过来的。申报表要改的就是这块。
     new_data_types: list[str] = field(default_factory=list)
@@ -2500,11 +2523,21 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
     ipa/xcframework 也能比——清单没有权限/域名信息，那两块
     自动标不可信，不装作没变化；aar 对 aar 的权限能比
     （manifest 都在），ipa 对 ipa 比 Info.plist 用途串，
-    追踪域名来自 PrivacyInfo.xcprivacy。"""
+    追踪域名来自 PrivacyInfo.xcprivacy。任一边也可以是
+    上次 scan --format json --permissions 存的基线快照
+    （.json），旧包不用留着，见 snapshot.py。"""
     # ios.py 顶层 import 本模块，这里延迟 import 躲循环
     from .ios import scan_any_detailed
-    old = scan_any_detailed(old_path, sdks, collect_domains=True)
-    new = scan_any_detailed(new_path, sdks, collect_domains=True)
+    from .snapshot import is_snapshot_path, load_snapshot
+
+    def load_side(path):
+        if is_snapshot_path(path):
+            return load_snapshot(path, sdks)
+        return scan_any_detailed(path, sdks,
+                                 collect_domains=True)
+
+    old = load_side(old_path)
+    new = load_side(new_path)
     old_by_id = {m.sdk["id"]: m for m in old.matches}
     new_by_id = {m.sdk["id"]: m for m in new.matches}
 
@@ -2518,10 +2551,25 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
     # 里 xcframework 本体没有用途串，两边都解析到 app
     # Info.plist 才比，不然拿 ipa 对 xcframework 会把整串
     # 用途报成「新增权限」
-    perm_ok = old.kind == new.kind and (
-        old.kind in ("apk", "archive", "harmony")
-        or (old.kind == "iosbin" and old.permissions_known
-            and new.permissions_known))
+    def eff_kind(r):
+        # 快照看它当初扫的是哪类，不是 "snapshot" 本身
+        return r.snapshot_source_kind if r.kind == "snapshot" \
+            else r.kind
+
+    snapshot_involved = "snapshot" in (old.kind, new.kind)
+    perm_ok = eff_kind(old) is not None and \
+        eff_kind(old) == eff_kind(new) and (
+            eff_kind(old) in ("apk", "archive", "harmony")
+            or (eff_kind(old) == "iosbin"
+                and old.permissions_known
+                and new.permissions_known))
+    if snapshot_involved:
+        # 快照权限没记全就不比，旧口径那种「列出来加警告」
+        # 对快照不成立：它记的可能只是当时解析到的一半
+        perm_ok = perm_ok and old.permissions_known \
+            and new.permissions_known
+    domains_known = old.domains_known and new.domains_known
+    unknown_known = old.unknown_known and new.unknown_known
     return DiffResult(
         old_name=Path(old_path).name,
         new_name=Path(new_path).name,
@@ -2544,14 +2592,18 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
         if perm_ok else [],
         permissions_known=perm_ok and old.permissions_known
         and new.permissions_known,
-        domains_added=sorted(set(new.domains) - set(old.domains)),
-        domains_removed=sorted(set(old.domains) - set(new.domains)),
+        domains_added=sorted(set(new.domains) - set(old.domains))
+        if domains_known else [],
+        domains_removed=sorted(set(old.domains) - set(new.domains))
+        if domains_known else [],
+        domains_known=domains_known,
         new_data_types=sorted(confirmed_types(new)
                               - confirmed_types(old)),
         gone_data_types=sorted(confirmed_types(old)
                                - confirmed_types(new)),
         unknown_added=[c for c in new.unknown_prefixes
-                       if c["prefix"] not in old_unknown],
+                       if c["prefix"] not in old_unknown]
+        if unknown_known else [],
         warnings=[f"旧版 {w}" for w in old.warnings]
         + [f"新版 {w}" for w in new.warnings],
     )
@@ -2659,6 +2711,10 @@ def diff_to_markdown(diff: DiffResult) -> str:
         lines += ["> ⚠️ 权限清单不完整（Manifest 没解析出来，或比的是 "
                   "依赖清单、根本没有权限信息），权限 diff "
                   "可能漏报，别当结论。", ""]
+    if not diff.domains_known:
+        lines += ["> ⚠️ 有一边是没记域名的快照，域名 diff "
+                  "跳过了，没报不等于域名没变。重新生成带 "
+                  "--permissions 的快照能比全。", ""]
     lines += ["> 域名来自 dex 字符串里写死的 URL（Android）或 "
               "PrivacyInfo.xcprivacy 声明的追踪域名（iOS），不是"
               "抓包结果；动态下发、拼接、加密的域名看不见。SDK 是"
@@ -2706,6 +2762,7 @@ def diff_to_json(diff: DiffResult) -> str:
             if p in SENSITIVE_PERMISSIONS],
         "domains_added": diff.domains_added,
         "domains_removed": diff.domains_removed,
+        "domains_known": diff.domains_known,
         "new_data_types": diff.new_data_types,
         "gone_data_types": diff.gone_data_types,
         "unknown_prefixes_added": diff.unknown_added,

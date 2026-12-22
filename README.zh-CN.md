@@ -3,6 +3,7 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
+0.19.0 新加的在主 README 里：基线快照，`scan --format json --permissions -o baseline.json` 存下来，`diff baseline.json new.apk` 直接当旧版比，旧包不用留；老裸数组 json 只比 SDK，权限/域名没记就明说不比。
 0.18.0 新加的在主 README 里：单包 `scan --permissions` 出权限清单，敏感权限（Android/iOS 用途串/鸿蒙）标出来，`--forbid-permission`/`--fail-on-sensitive-permission` 给 CI 当门禁，权限看不见时门禁 exit 2 不假装过。
 0.17.0 新加的在主 README 里：`check` 深化到字段级，申报表的提供方/用途/数据类型/隐私链接逐栏对，空栏和占位符 exit 1，对不上数据集的只提醒不判死。
 0.16.0 的在主 README 里：`matrix` 多包矩阵，渠道包/flavor/Android+iOS+鸿蒙一起扫摆成表，`--only-diff` 只看不一样的行，`--expect`/`--forbid` 给 CI 当门禁。

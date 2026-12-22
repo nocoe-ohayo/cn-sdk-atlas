@@ -19,6 +19,8 @@
     python -m cn_sdk_atlas scan app.apk --permissions   # 权限清单一起出，敏感的标出来
     python -m cn_sdk_atlas scan app.apk --forbid-permission android.permission.CAMERA  # 有就 exit 1
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
+    python -m cn_sdk_atlas scan app.apk --format json --permissions -o baseline.json  # 存基线快照
+    python -m cn_sdk_atlas diff baseline.json new.apk --fail-on-change  # 旧包不用留着
     python -m cn_sdk_atlas check app.apk declared.csv  # 申报表对账，漏报 exit 1
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
     python -m cn_sdk_atlas privacy app.ipa       # Apple 隐私标签/Google Data safety 草稿
@@ -163,11 +165,14 @@ def main(argv: list[str] | None = None) -> int:
     _add_allow_args(p_scan)
 
     p_diff = sub.add_parser(
-        "diff", help="compare two APK/AAB/IPA/archive versions: "
+        "diff", help="compare two APK/AAB/IPA/archive versions "
+                     "(or a baseline snapshot .json from scan "
+                     "--format json --permissions): "
                      "SDK/permission/domain changes "
-                     "(比两个版本多了什么 SDK、权限、域名)")
-    p_diff.add_argument("old", help="path to old .apk/.aab or dependency file/dir")
-    p_diff.add_argument("new", help="path to new .apk/.aab or dependency file/dir")
+                     "(比两个版本多了什么 SDK、权限、域名，"
+                     "旧版可以是基线快照 json)")
+    p_diff.add_argument("old", help="path to old .apk/.aab, dependency file/dir, or baseline snapshot .json")
+    p_diff.add_argument("new", help="path to new .apk/.aab, dependency file/dir, or baseline snapshot .json")
     p_diff.add_argument("--format", choices=["markdown", "json"],
                         default="markdown")
     p_diff.add_argument("-o", "--output",
@@ -300,8 +305,18 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: refusing to overwrite input file {_esc(args.output)}",
               file=sys.stderr)
         return 2
+    # json+permissions 是基线快照模式，域名也一起扫进去，
+    # 不然存下来的基线天生缺一块，之后 diff 域名全是假新增
+    snapshot_mode = args.permissions and args.format == "json"
+    if snapshot_mode and args.no_unknown:
+        print("error: --no-unknown with --format json "
+              "--permissions would write a baseline that "
+              "claims no unknown prefixes; drop one",
+              file=sys.stderr)
+        return 2
     try:
-        result = scan_any_detailed(apk, sdks)
+        result = scan_any_detailed(
+            apk, sdks, collect_domains=snapshot_mode)
     except Exception as e:  # zip 坏了之类的，别甩 traceback 给用户
         print(f"error: failed to read {_esc(str(apk))}: {_esc(str(e))}", file=sys.stderr)
         return 2
@@ -342,7 +357,8 @@ def main(argv: list[str] | None = None) -> int:
             matches, warnings, unknown, allowed,
             permissions=perms,
             permissions_known=result.permissions_known,
-            source_kind=result.kind),
+            source_kind=result.kind,
+            domains=result.domains if snapshot_mode else None),
         "declaration": lambda: to_declaration(
             matches, apk.name, warnings, unknown, allowed,
             source_kind=result.kind, permissions=perms,
