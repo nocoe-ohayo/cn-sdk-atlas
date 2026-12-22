@@ -22,7 +22,10 @@
       "privacy_url_scope": "sdk",
       "purpose": "统计分析（友盟统计）：统计应用使用行为与渠道效果，优化产品功能",
       "so_files": [],
-      "vendor": "友盟同欣（北京）科技有限公司（友盟+）"
+      "vendor": "友盟同欣（北京）科技有限公司（友盟+）",
+      "web_hosts": [
+        "*.cnzz.com"
+      ]
     },
     {
       "category": "push",
@@ -338,7 +341,11 @@
       "privacy_url_scope": "sdk",
       "purpose": "统计分析（神策数据）：用户行为数据采集与分析",
       "so_files": [],
-      "vendor": "神策数据"
+      "vendor": "神策数据",
+      "web_hosts": [
+        "static.sensorsdata.cn",
+        "*.datasink.sensorsdata.cn"
+      ]
     },
     {
       "category": "analytics",
@@ -383,7 +390,10 @@
       "privacy_url_scope": "sdk",
       "purpose": "统计分析（GrowingIO）：用户行为数据采集与增长分析",
       "so_files": [],
-      "vendor": "GrowingIO"
+      "vendor": "GrowingIO",
+      "web_hosts": [
+        "assets.giocdn.com"
+      ]
     },
     {
       "category": "analytics",
@@ -426,6 +436,27 @@
       "purpose": "统计分析（百度移动统计）：了解用户使用行为与渠道效果",
       "so_files": [],
       "vendor": "北京百度网讯科技有限公司（百度）"
+    },
+    {
+      "category": "analytics",
+      "data_types": [
+        "device_id",
+        "app_usage",
+        "network"
+      ],
+      "id": "baidu-tongji",
+      "meta_data_keys": [],
+      "name_en": "Baidu Tongji (Web Analytics)",
+      "name_zh": "百度统计",
+      "package_prefixes": [],
+      "privacy_url": "https://privacy.baidu.com/",
+      "privacy_url_scope": "portal",
+      "purpose": "网站统计分析（百度统计）：统计网页访问与来源，优化站点内容",
+      "so_files": [],
+      "vendor": "北京百度网讯科技有限公司（百度）",
+      "web_hosts": [
+        "hm.baidu.com"
+      ]
     },
     {
       "category": "analytics",
@@ -508,7 +539,11 @@
       "privacy_url_scope": "portal",
       "purpose": "第三方登录/分享/支付（微信开放平台）：微信授权登录、内容分享与微信支付",
       "so_files": [],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": [
+        "res.wx.qq.com",
+        "res2.wx.qq.com"
+      ]
     },
     {
       "category": "social",
@@ -641,7 +676,10 @@
       "so_files": [
         "libAMapSDK_MAP_v*.so"
       ],
-      "vendor": "高德软件有限公司（高德）"
+      "vendor": "高德软件有限公司（高德）",
+      "web_hosts": [
+        "webapi.amap.com"
+      ]
     },
     {
       "category": "map",
@@ -1044,7 +1082,10 @@
       "privacy_url_scope": "sdk",
       "purpose": "人机验证（极验）：验证码校验，防止机器人恶意操作",
       "so_files": [],
-      "vendor": "极验"
+      "vendor": "极验",
+      "web_hosts": [
+        "static.geetest.com"
+      ]
     },
     {
       "category": "security",
@@ -1362,6 +1403,6 @@
       "vendor": "上海掌之淘信息技术有限公司（MobTech）"
     }
   ],
-  "updated": "2026-12-21",
+  "updated": "2026-12-23",
   "version": 1
 }

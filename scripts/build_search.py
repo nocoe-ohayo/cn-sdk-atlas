@@ -28,7 +28,7 @@ SOURCE = ROOT / "data" / "sdks.json"
 SEARCH_FIELDS = ["id", "name_zh", "name_en", "vendor", "category",
                  "data_types", "purpose", "privacy_url",
                  "privacy_url_scope", "package_prefixes", "so_files",
-                 "meta_data_keys"]
+                 "meta_data_keys", "web_hosts"]
 
 
 def dump(obj):
@@ -36,7 +36,8 @@ def dump(obj):
 
 
 def search_payload(data):
-    sdks = [{k: s[k] for k in SEARCH_FIELDS} for s in data["sdks"]]
+    sdks = [{k: s.get(k, []) for k in SEARCH_FIELDS}
+            for s in data["sdks"]]
     return {
         # 别手改这个文件，改 data/sdks.json 然后跑 scripts/build_search.py
         "generated_from": "data/sdks.json",

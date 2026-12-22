@@ -2,7 +2,7 @@
   "categories": {
     "ads": 6,
     "ads_mediation": 2,
-    "analytics": 8,
+    "analytics": 9,
     "auth": 4,
     "crash": 1,
     "device_id": 1,
@@ -19,22 +19,22 @@
     "storage": 3,
     "webview": 1
   },
-  "count": 63,
+  "count": 64,
   "data_types": {
     "account": 5,
     "ad_id": 8,
     "app_list": 1,
-    "app_usage": 8,
+    "app_usage": 9,
     "audio": 2,
     "behavior": 3,
     "browsing": 1,
     "cell_info": 2,
     "crash_log": 1,
-    "device_id": 58,
+    "device_id": 59,
     "device_model": 1,
     "files": 3,
     "location": 12,
-    "network": 21,
+    "network": 22,
     "payment": 3,
     "phone_number": 4,
     "push_token": 10,
@@ -44,7 +44,7 @@
   "generated_from": "data/sdks.json",
   "privacy_scopes": {
     "none": 3,
-    "portal": 27,
+    "portal": 28,
     "sdk": 33
   },
   "sdks": [
@@ -69,7 +69,10 @@
       "privacy_url_scope": "sdk",
       "purpose": "统计分析（友盟统计）：统计应用使用行为与渠道效果，优化产品功能",
       "so_files": [],
-      "vendor": "友盟同欣（北京）科技有限公司（友盟+）"
+      "vendor": "友盟同欣（北京）科技有限公司（友盟+）",
+      "web_hosts": [
+        "*.cnzz.com"
+      ]
     },
     {
       "category": "push",
@@ -91,7 +94,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "消息推送（友盟推送）：向用户发送通知消息",
       "so_files": [],
-      "vendor": "友盟同欣（北京）科技有限公司（友盟+）"
+      "vendor": "友盟同欣（北京）科技有限公司（友盟+）",
+      "web_hosts": []
     },
     {
       "category": "social",
@@ -110,7 +114,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "第三方分享（友盟分享）：将内容分享到微信、QQ 等社交平台",
       "so_files": [],
-      "vendor": "友盟同欣（北京）科技有限公司（友盟+）"
+      "vendor": "友盟同欣（北京）科技有限公司（友盟+）",
+      "web_hosts": []
     },
     {
       "category": "push",
@@ -135,7 +140,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "消息推送（个推）：向用户发送通知消息",
       "so_files": [],
-      "vendor": "每日互动股份有限公司（个推）"
+      "vendor": "每日互动股份有限公司（个推）",
+      "web_hosts": []
     },
     {
       "category": "push",
@@ -160,7 +166,8 @@
       "so_files": [
         "libjpush.so"
       ],
-      "vendor": "深圳市和讯华谷信息技术有限公司（极光）"
+      "vendor": "深圳市和讯华谷信息技术有限公司（极光）",
+      "web_hosts": []
     },
     {
       "category": "analytics",
@@ -181,7 +188,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "统计分析（极光统计）：统计用户行为与推送转化效果",
       "so_files": [],
-      "vendor": "深圳市和讯华谷信息技术有限公司（极光）"
+      "vendor": "深圳市和讯华谷信息技术有限公司（极光）",
+      "web_hosts": []
     },
     {
       "category": "auth",
@@ -203,7 +211,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "一键登录/号码认证（极光认证）：免密登录与手机号验证",
       "so_files": [],
-      "vendor": "深圳市和讯华谷信息技术有限公司（极光）"
+      "vendor": "深圳市和讯华谷信息技术有限公司（极光）",
+      "web_hosts": []
     },
     {
       "category": "ads",
@@ -227,7 +236,8 @@
       "so_files": [
         "libpanglearmor.so"
       ],
-      "vendor": "字节跳动"
+      "vendor": "字节跳动",
+      "web_hosts": []
     },
     {
       "category": "ads",
@@ -250,7 +260,8 @@
       "so_files": [
         "libgdtadv2.so"
       ],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": []
     },
     {
       "category": "ads",
@@ -269,7 +280,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "广告投放（快手广告联盟）：展示广告并统计广告效果",
       "so_files": [],
-      "vendor": "北京快手科技有限公司（快手）"
+      "vendor": "北京快手科技有限公司（快手）",
+      "web_hosts": []
     },
     {
       "category": "ads",
@@ -289,7 +301,8 @@
       "privacy_url_scope": "portal",
       "purpose": "广告投放（百度联盟）：展示广告并统计广告效果",
       "so_files": [],
-      "vendor": "北京百度网讯科技有限公司（百度）"
+      "vendor": "北京百度网讯科技有限公司（百度）",
+      "web_hosts": []
     },
     {
       "category": "ads",
@@ -308,7 +321,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "广告投放（Sigmob）：展示广告并统计广告效果",
       "so_files": [],
-      "vendor": "Sigmob"
+      "vendor": "Sigmob",
+      "web_hosts": []
     },
     {
       "category": "ads",
@@ -327,7 +341,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "广告投放（Mintegral）：展示广告并统计广告效果",
       "so_files": [],
-      "vendor": "汇量科技 (Mobvista)"
+      "vendor": "汇量科技 (Mobvista)",
+      "web_hosts": []
     },
     {
       "category": "ads_mediation",
@@ -346,7 +361,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "广告聚合（TopOn）：聚合多家广告源、统一调度并优化广告投放",
       "so_files": [],
-      "vendor": "TopOn"
+      "vendor": "TopOn",
+      "web_hosts": []
     },
     {
       "category": "ads_mediation",
@@ -365,7 +381,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "广告聚合（TradPlus）：聚合多家广告源、统一调度并优化广告投放",
       "so_files": [],
-      "vendor": "TradPlus"
+      "vendor": "TradPlus",
+      "web_hosts": []
     },
     {
       "category": "analytics",
@@ -385,7 +402,11 @@
       "privacy_url_scope": "sdk",
       "purpose": "统计分析（神策数据）：用户行为数据采集与分析",
       "so_files": [],
-      "vendor": "神策数据"
+      "vendor": "神策数据",
+      "web_hosts": [
+        "static.sensorsdata.cn",
+        "*.datasink.sensorsdata.cn"
+      ]
     },
     {
       "category": "analytics",
@@ -408,7 +429,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "统计分析（TalkingData）：用户行为与渠道数据分析",
       "so_files": [],
-      "vendor": "TalkingData"
+      "vendor": "TalkingData",
+      "web_hosts": []
     },
     {
       "category": "analytics",
@@ -430,7 +452,10 @@
       "privacy_url_scope": "sdk",
       "purpose": "统计分析（GrowingIO）：用户行为数据采集与增长分析",
       "so_files": [],
-      "vendor": "GrowingIO"
+      "vendor": "GrowingIO",
+      "web_hosts": [
+        "assets.giocdn.com"
+      ]
     },
     {
       "category": "analytics",
@@ -449,7 +474,8 @@
       "privacy_url_scope": "none",
       "purpose": "统计分析（诸葛IO）：用户行为数据采集与分析",
       "so_files": [],
-      "vendor": "诸葛IO"
+      "vendor": "诸葛IO",
+      "web_hosts": []
     },
     {
       "category": "analytics",
@@ -472,7 +498,29 @@
       "privacy_url_scope": "portal",
       "purpose": "统计分析（百度移动统计）：了解用户使用行为与渠道效果",
       "so_files": [],
-      "vendor": "北京百度网讯科技有限公司（百度）"
+      "vendor": "北京百度网讯科技有限公司（百度）",
+      "web_hosts": []
+    },
+    {
+      "category": "analytics",
+      "data_types": [
+        "device_id",
+        "app_usage",
+        "network"
+      ],
+      "id": "baidu-tongji",
+      "meta_data_keys": [],
+      "name_en": "Baidu Tongji (Web Analytics)",
+      "name_zh": "百度统计",
+      "package_prefixes": [],
+      "privacy_url": "https://privacy.baidu.com/",
+      "privacy_url_scope": "portal",
+      "purpose": "网站统计分析（百度统计）：统计网页访问与来源，优化站点内容",
+      "so_files": [],
+      "vendor": "北京百度网讯科技有限公司（百度）",
+      "web_hosts": [
+        "hm.baidu.com"
+      ]
     },
     {
       "category": "analytics",
@@ -491,7 +539,8 @@
       "privacy_url_scope": "portal",
       "purpose": "统计分析（腾讯灯塔）：了解用户使用行为",
       "so_files": [],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": []
     },
     {
       "category": "crash",
@@ -516,7 +565,8 @@
       "so_files": [
         "libBugly.so"
       ],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": []
     },
     {
       "category": "webview",
@@ -536,7 +586,8 @@
       "privacy_url_scope": "portal",
       "purpose": "网页浏览（腾讯浏览服务 X5）：提供增强的 WebView 浏览能力",
       "so_files": [],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": []
     },
     {
       "category": "social",
@@ -555,7 +606,11 @@
       "privacy_url_scope": "portal",
       "purpose": "第三方登录/分享/支付（微信开放平台）：微信授权登录、内容分享与微信支付",
       "so_files": [],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": [
+        "res.wx.qq.com",
+        "res2.wx.qq.com"
+      ]
     },
     {
       "category": "social",
@@ -574,7 +629,8 @@
       "privacy_url_scope": "portal",
       "purpose": "第三方登录/分享（QQ 互联）：QQ 授权登录与内容分享",
       "so_files": [],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": []
     },
     {
       "category": "payment",
@@ -594,7 +650,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "支付（支付宝）：调用支付宝完成订单支付",
       "so_files": [],
-      "vendor": "蚂蚁集团"
+      "vendor": "蚂蚁集团",
+      "web_hosts": []
     },
     {
       "category": "payment",
@@ -615,7 +672,8 @@
       "so_files": [
         "libentryexpro.so"
       ],
-      "vendor": "中国银联股份有限公司"
+      "vendor": "中国银联股份有限公司",
+      "web_hosts": []
     },
     {
       "category": "map",
@@ -639,7 +697,8 @@
         "libBaiduMapSDK_base.so",
         "libBaiduMapSDK_map.so"
       ],
-      "vendor": "北京百度网讯科技有限公司（百度）"
+      "vendor": "北京百度网讯科技有限公司（百度）",
+      "web_hosts": []
     },
     {
       "category": "map",
@@ -664,7 +723,8 @@
       "so_files": [
         "liblocSDK*.so"
       ],
-      "vendor": "北京百度网讯科技有限公司（百度）"
+      "vendor": "北京百度网讯科技有限公司（百度）",
+      "web_hosts": []
     },
     {
       "category": "map",
@@ -688,7 +748,10 @@
       "so_files": [
         "libAMapSDK_MAP_v*.so"
       ],
-      "vendor": "高德软件有限公司（高德）"
+      "vendor": "高德软件有限公司（高德）",
+      "web_hosts": [
+        "webapi.amap.com"
+      ]
     },
     {
       "category": "map",
@@ -714,7 +777,8 @@
       "so_files": [
         "libAMapSDK_Location_v*.so"
       ],
-      "vendor": "高德软件有限公司（高德）"
+      "vendor": "高德软件有限公司（高德）",
+      "web_hosts": []
     },
     {
       "category": "map",
@@ -738,7 +802,8 @@
       "so_files": [
         "libtxmapengine.so"
       ],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": []
     },
     {
       "category": "im",
@@ -761,7 +826,8 @@
       "privacy_url_scope": "portal",
       "purpose": "即时通讯（融云 IM）：消息收发与会话管理，消息内容经 SDK 传输",
       "so_files": [],
-      "vendor": "北京云中融信网络科技股份有限公司（融云）"
+      "vendor": "北京云中融信网络科技股份有限公司（融云）",
+      "web_hosts": []
     },
     {
       "category": "im",
@@ -786,7 +852,8 @@
       "so_files": [
         "libhyphenate.so"
       ],
-      "vendor": "环信"
+      "vendor": "环信",
+      "web_hosts": []
     },
     {
       "category": "im",
@@ -811,7 +878,8 @@
       "so_files": [
         "libnim.so"
       ],
-      "vendor": "网易"
+      "vendor": "网易",
+      "web_hosts": []
     },
     {
       "category": "im",
@@ -834,7 +902,8 @@
       "so_files": [
         "libImSDK.so"
       ],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）",
+      "web_hosts": []
     },
     {
       "category": "rtc",
@@ -857,7 +926,8 @@
         "libagora-rtc-sdk.so",
         "libagora-fdkaac.so"
       ],
-      "vendor": "声网"
+      "vendor": "声网",
+      "web_hosts": []
     },
     {
       "category": "rtc",
@@ -879,7 +949,8 @@
       "so_files": [
         "libZegoExpressEngine.so"
       ],
-      "vendor": "即构科技"
+      "vendor": "即构科技",
+      "web_hosts": []
     },
     {
       "category": "rtc",
@@ -902,7 +973,8 @@
         "libliteavsdk.so",
         "libtxsoundtouch.so"
       ],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）",
+      "web_hosts": []
     },
     {
       "category": "push",
@@ -925,7 +997,8 @@
       "privacy_url_scope": "portal",
       "purpose": "消息推送（小米推送通道）：在小米设备上向用户发送通知消息",
       "so_files": [],
-      "vendor": "小米科技有限责任公司（小米）"
+      "vendor": "小米科技有限责任公司（小米）",
+      "web_hosts": []
     },
     {
       "category": "platform",
@@ -950,7 +1023,8 @@
       "privacy_url_scope": "portal",
       "purpose": "华为移动服务（HMS Core）：推送、华为账号、定位等华为设备能力（按实际接入的 Kit 申报）",
       "so_files": [],
-      "vendor": "华为"
+      "vendor": "华为",
+      "web_hosts": []
     },
     {
       "category": "push",
@@ -970,7 +1044,8 @@
       "privacy_url_scope": "portal",
       "purpose": "消息推送（OPPO 推送通道）：在 OPPO 设备上向用户发送通知消息",
       "so_files": [],
-      "vendor": "广东欧珀移动通信有限公司（OPPO）"
+      "vendor": "广东欧珀移动通信有限公司（OPPO）",
+      "web_hosts": []
     },
     {
       "category": "push",
@@ -992,7 +1067,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "消息推送（vivo 推送通道）：在 vivo 设备上向用户发送通知消息",
       "so_files": [],
-      "vendor": "维沃移动通信有限公司（vivo）"
+      "vendor": "维沃移动通信有限公司（vivo）",
+      "web_hosts": []
     },
     {
       "category": "push",
@@ -1011,7 +1087,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "消息推送（魅族推送通道）：在魅族设备上向用户发送通知消息",
       "so_files": [],
-      "vendor": "珠海市魅族科技有限公司（魅族）"
+      "vendor": "珠海市魅族科技有限公司（魅族）",
+      "web_hosts": []
     },
     {
       "category": "storage",
@@ -1030,7 +1107,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "云存储（阿里云 OSS）：上传、下载与存储用户文件",
       "so_files": [],
-      "vendor": "阿里云计算有限公司（阿里云）"
+      "vendor": "阿里云计算有限公司（阿里云）",
+      "web_hosts": []
     },
     {
       "category": "storage",
@@ -1050,7 +1128,8 @@
       "privacy_url_scope": "portal",
       "purpose": "云存储（腾讯云 COS）：上传、下载与存储用户文件",
       "so_files": [],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）",
+      "web_hosts": []
     },
     {
       "category": "storage",
@@ -1071,7 +1150,8 @@
       "so_files": [
         "libqiniu.so"
       ],
-      "vendor": "上海七牛信息技术有限公司（七牛云）"
+      "vendor": "上海七牛信息技术有限公司（七牛云）",
+      "web_hosts": []
     },
     {
       "category": "security",
@@ -1091,7 +1171,10 @@
       "privacy_url_scope": "sdk",
       "purpose": "人机验证（极验）：验证码校验，防止机器人恶意操作",
       "so_files": [],
-      "vendor": "极验"
+      "vendor": "极验",
+      "web_hosts": [
+        "static.geetest.com"
+      ]
     },
     {
       "category": "security",
@@ -1113,7 +1196,8 @@
       "so_files": [
         "libneguard.so"
       ],
-      "vendor": "网易"
+      "vendor": "网易",
+      "web_hosts": []
     },
     {
       "category": "auth",
@@ -1133,7 +1217,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "一键登录/号码认证（闪验）：免密登录与手机号验证",
       "so_files": [],
-      "vendor": "创蓝"
+      "vendor": "创蓝",
+      "web_hosts": []
     },
     {
       "category": "speech",
@@ -1155,7 +1240,8 @@
       "so_files": [
         "libmsc.so"
       ],
-      "vendor": "科大讯飞股份有限公司"
+      "vendor": "科大讯飞股份有限公司",
+      "web_hosts": []
     },
     {
       "category": "speech",
@@ -1178,7 +1264,8 @@
         "libbd_etts.so",
         "libBDSpeechDecoder_V1.so"
       ],
-      "vendor": "北京百度网讯科技有限公司（百度）"
+      "vendor": "北京百度网讯科技有限公司（百度）",
+      "web_hosts": []
     },
     {
       "category": "hardening",
@@ -1200,7 +1287,8 @@
         "libjiagu.so",
         "libjiagu_x86.so"
       ],
-      "vendor": "北京奇虎科技有限公司（360）"
+      "vendor": "北京奇虎科技有限公司（360）",
+      "web_hosts": []
     },
     {
       "category": "hardening",
@@ -1221,7 +1309,8 @@
         "libshella*.so",
         "libshellx*.so"
       ],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯）",
+      "web_hosts": []
     },
     {
       "category": "hardening",
@@ -1243,7 +1332,8 @@
         "libDexHelper.so",
         "libSecShell.so"
       ],
-      "vendor": "梆梆安全"
+      "vendor": "梆梆安全",
+      "web_hosts": []
     },
     {
       "category": "auth",
@@ -1263,7 +1353,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "一键登录/号码认证（阿里云号码认证）：免密登录与手机号验证",
       "so_files": [],
-      "vendor": "阿里云计算有限公司（阿里云）"
+      "vendor": "阿里云计算有限公司（阿里云）",
+      "web_hosts": []
     },
     {
       "category": "social",
@@ -1283,7 +1374,8 @@
       "privacy_url_scope": "portal",
       "purpose": "第三方分享/登录（MobTech ShareSDK）：将内容分享到微信、QQ、微博等平台并提供第三方授权登录",
       "so_files": [],
-      "vendor": "上海掌之淘信息技术有限公司（MobTech）"
+      "vendor": "上海掌之淘信息技术有限公司（MobTech）",
+      "web_hosts": []
     },
     {
       "category": "social",
@@ -1302,7 +1394,8 @@
       "privacy_url_scope": "portal",
       "purpose": "第三方登录/分享（微博开放平台）：微博授权登录与内容分享",
       "so_files": [],
-      "vendor": "北京微梦创科网络技术有限公司（微博）"
+      "vendor": "北京微梦创科网络技术有限公司（微博）",
+      "web_hosts": []
     },
     {
       "category": "security",
@@ -1322,7 +1415,8 @@
       "privacy_url_scope": "portal",
       "purpose": "安全风控（数美）：设备指纹与反欺诈风险识别，防止刷量、撞库等恶意行为",
       "so_files": [],
-      "vendor": "北京数美时代科技有限公司（数美科技）"
+      "vendor": "北京数美时代科技有限公司（数美科技）",
+      "web_hosts": []
     },
     {
       "category": "device_id",
@@ -1341,7 +1435,8 @@
       "privacy_url_scope": "sdk",
       "purpose": "设备标识（移动安全联盟 OAID）：获取匿名设备标识 OAID/VAID/AAID，用于统计与广告归因",
       "so_files": [],
-      "vendor": "移动安全联盟（中国信息通信研究院）"
+      "vendor": "移动安全联盟（中国信息通信研究院）",
+      "web_hosts": []
     },
     {
       "category": "push",
@@ -1365,7 +1460,8 @@
       "privacy_url_scope": "portal",
       "purpose": "消息推送（腾讯移动推送 TPNS）：向用户发送通知消息",
       "so_files": [],
-      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）"
+      "vendor": "深圳市腾讯计算机系统有限公司（腾讯云）",
+      "web_hosts": []
     },
     {
       "category": "push",
@@ -1386,7 +1482,8 @@
       "privacy_url_scope": "none",
       "purpose": "消息推送（荣耀推送通道）：在荣耀设备上向用户发送通知消息",
       "so_files": [],
-      "vendor": "荣耀终端股份有限公司（荣耀）"
+      "vendor": "荣耀终端股份有限公司（荣耀）",
+      "web_hosts": []
     },
     {
       "category": "auth",
@@ -1406,7 +1503,8 @@
       "privacy_url_scope": "portal",
       "purpose": "一键登录/号码认证（MobTech 秒验）：免密登录与手机号验证",
       "so_files": [],
-      "vendor": "上海掌之淘信息技术有限公司（MobTech）"
+      "vendor": "上海掌之淘信息技术有限公司（MobTech）",
+      "web_hosts": []
     }
   ],
   "vendors": [

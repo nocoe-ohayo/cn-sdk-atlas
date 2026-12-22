@@ -72,12 +72,14 @@ from .office import (fixed_to_docx, fixed_to_html,
                      fixed_to_xlsx, read_office_rows,
                      to_declaration_docx, to_declaration_html,
                      to_declaration_xlsx)
+from .websdk import (find_web_files, scan_web,
+                     scan_web_detailed, web_kind)
 from .sarif import to_sarif
 from .snapshot import (is_snapshot_path, load_snapshot,
                        looks_like_snapshot)
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.34.0"
+__version__ = "0.35.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -128,6 +130,8 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "find_mapping_files", "mapping_kind",
            "scan_keep_rules", "scan_keep_rules_detailed",
            "find_keep_files", "keep_kind",
+           "scan_web", "scan_web_detailed",
+           "find_web_files", "web_kind",
            "scan_manifest", "scan_manifest_detailed",
            "find_manifest_files", "manifest_kind",
            "scan_pbxproj", "scan_pbxproj_detailed",

@@ -755,6 +755,9 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                           scan_desktop_detailed)
     from .desktop import _read_desktop_file
     from .desktop import _sniff_kind as _desktop_sniff
+    from .websdk import (MAX_WEB_FILES_IN_DIR, find_web_files,
+                         scan_web_detailed, web_kind)
+    from .websdk import _sniff_web_kind
     p = Path(path)
     if p.is_dir() and p.name.endswith(".xcodeproj") \
             and (p / "project.pbxproj").is_file():
@@ -779,6 +782,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         ios_bundles = find_ios_binaries(p)
         mapping_files = find_mapping_files(p)
         keep_files = find_keep_files(p)
+        web_files = find_web_files(p)
         manifest_files = find_manifest_files(p)
         pbxproj_files = find_pbxproj_files(p)
         bazel_files = find_bazel_files(p)
@@ -805,6 +809,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                              if not _in_unity_cache(f)]
             keep_files = [f for f in keep_files
                           if not _in_unity_cache(f)]
+            web_files = [f for f in web_files
+                         if not _in_unity_cache(f)]
             manifest_files = [f for f in manifest_files
                               if not _in_unity_cache(f)]
             pbxproj_files = [f for f in pbxproj_files
@@ -819,7 +825,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 and not archives and not ios_bundles \
                 and not mapping_files and not manifest_files \
                 and not pbxproj_files and not bazel_files \
-                and not desktop_files and not keep_files:
+                and not desktop_files and not keep_files \
+                and not web_files:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
@@ -834,7 +841,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 "*.xcodeproj/project.pbxproj / "
                 "maven_install.json/MODULE.bazel/WORKSPACE / "
                 "*.csproj/packages.lock.json/vcpkg.json/"
-                "conanfile.txt / proguard-rules.pro)")
+                "conanfile.txt / proguard-rules.pro / "
+                "index.html)")
         result = None
         if ios_files or dep_files or cross_files or oh_manifests \
                 or unity_files:
@@ -964,7 +972,10 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
              for f in desktop_files[:MAX_DESKTOP_IN_DIR]] + \
             [(f, scan_keep_rules_detailed, "keep",
               f"{f.parent.name}/{f.name}")
-             for f in keep_files[:MAX_KEEP_FILES_IN_DIR]]
+             for f in keep_files[:MAX_KEEP_FILES_IN_DIR]] + \
+            [(f, scan_web_detailed, "web",
+              f"{f.parent.name}/{f.name}")
+             for f in web_files[:MAX_WEB_FILES_IN_DIR]]
         warns = []
         if mapping_files:
             # build 产物可能是上次构建剩下的，跟当前代码/
@@ -985,6 +996,11 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 f"目录里找到 {len(bazel_files)} 份 Bazel "
                 f"依赖文件，只扫前 {MAX_BAZEL_FILES_IN_DIR} "
                 "份，结果可能不完整。")
+        if len(web_files) > MAX_WEB_FILES_IN_DIR:
+            warns.append(
+                f"目录里找到 {len(web_files)} 份网页文件，"
+                f"只扫前 {MAX_WEB_FILES_IN_DIR} 份，"
+                "结果可能不完整。")
         if len(keep_files) > MAX_KEEP_FILES_IN_DIR:
             warns.append(
                 f"目录里找到 {len(keep_files)} 份 keep 规则，"
@@ -1061,6 +1077,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_mapping_detailed(p, sdks)
     if keep_kind(p):
         return scan_keep_rules_detailed(p, sdks)
+    if web_kind(p):
+        return scan_web_detailed(p, sdks)
     from .snapshot import (is_snapshot_path, load_snapshot,
                            looks_like_snapshot)
     if is_snapshot_path(p) and looks_like_snapshot(p):
@@ -1086,6 +1104,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_mapping_detailed(p, sdks)
     if _sniff_keep_kind(p):
         return scan_keep_rules_detailed(p, sdks)
+    if _sniff_web_kind(p):
+        return scan_web_detailed(p, sdks)
     if _manifest_sniff(p):
         return scan_manifest_detailed(p, sdks)
     if _pbxproj_sniff(p):

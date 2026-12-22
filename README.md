@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。桌面工程扫 `.csproj`、`packages.lock.json`、`vcpkg.json`、`conanfile.txt`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面；还没打包的扫 `proguard-rules.pro`，厂商让贴的 keep 规则里包名写得明明白白。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。混合 app 和 H5 页扫 `index.html` 里的脚本地址，百度统计、CNZZ、神策、GrowingIO、微信 JS-SDK、高德 JS API、极验那批贴一段 script 的也能认。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。桌面工程扫 `.csproj`、`packages.lock.json`、`vcpkg.json`、`conanfile.txt`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面；还没打包的扫 `proguard-rules.pro`，厂商让贴的 keep 规则里包名写得明明白白。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -18,7 +18,7 @@ https://nocoe-ohayo.github.io/cn-sdk-atlas/
 
 拖进去就行。只想查某个 SDK 是哪家的、收集什么、隐私链接在哪，不用扫包，
 [搜索页](https://nocoe-ohayo.github.io/cn-sdk-atlas/search.html) 按名称/厂商/类别/
-收集的数据类型/隐私链接筛，63 个全在。结果能导出申报表，Markdown 下载，或者复制 TSV 粘到 Excel / 在线表格里。低置信度的候选单独放一区，不跟正式清单混。跟 CLI 用同一套规则、同一份数据，测试盯着两边别跑偏。
+收集的数据类型/隐私链接筛，64 个全在。结果能导出申报表，Markdown 下载，或者复制 TSV 粘到 Excel / 在线表格里。低置信度的候选单独放一区，不跟正式清单混。跟 CLI 用同一套规则、同一份数据，测试盯着两边别跑偏。
 
 ## 先跑个演示
 
@@ -73,6 +73,7 @@ cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内�
 cn-sdk-atlas scan app.ipa        # iOS 包，embedded framework 逐个认
 cn-sdk-atlas scan Vendor/Bugly.xcframework  # 手动拖的库本体也行
 cn-sdk-atlas scan pubspec.lock   # Flutter 依赖，package.json/yarn.lock/pnpm-lock.yaml 也行
+cn-sdk-atlas scan index.html     # H5/网页 SDK 脚本，入口 js/ts 的 npm import 也认
 cn-sdk-atlas scan entry.hap      # 鸿蒙包，oh-package.json5/.app/.har 也行
 cn-sdk-atlas scan Packages/manifest.json  # Unity，packages-lock.json/EDM4U 的 *Dependencies.xml 也行
 cn-sdk-atlas scan build/outputs/mapping/release/mapping.txt  # R8 mapping，混淆包靠原始类名认，seeds.txt 也行
@@ -259,7 +260,7 @@ cn-sdk-atlas diff old/Podfile.lock new/Podfile.lock   # 清单也能 diff，版�
 
 输出跟 apk 扫的长得一样，证据换成 `pod:Ads-Global@6.2.0.6 (direct)` 这种，带确切版本，`(direct)` 是 Podfile 里直接写的、没标的是被别人带进来的传递依赖。置信度 high——锁文件是构建系统解析出来的，构建图里真有它。
 
-锁文件还没生成也能扫。Podfile 里 `pod 'JPush', '~> 5.0'` 那行、Package.swift 里 `.package(url:...)` 那行、Cartfile 里 `github "owner/repo" ~> 1.0` 那行，声明版三份都认。证据长这样：`podfile:JPush@~>5.0`。约束不是确切版本，照实写约束，version 字段留空；只有精确 pin（`pod 'X', '1.0.0'`、`.exact`、Cartfile `==`）才填 version，不拿约束冒充解析结果。test target 里的 pod 只给 medium 并标出来，它不进上架包。本地 `:path` pod 名字写在声明里，照样认——这正是锁文件扫不到、声明反而写得明明白白的那种。git 依赖的 URL 不进证据，只留 owner/repo，URL 里塞 token 的事见过太多了。传递依赖声明里没有，锁文件才有；两份都在扫工程目录会自动合并，确切版本以锁文件为准。63 个 SDK 里 50 个有 iOS 别名（pod 名 / SPM identity / 仓库名，手攒的，在 `cn_sdk_atlas/ios.py` 里），剩下的要么没 iOS 版（厂商推送、加固那批），要么我没把握它 pod 叫啥，宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
+锁文件还没生成也能扫。Podfile 里 `pod 'JPush', '~> 5.0'` 那行、Package.swift 里 `.package(url:...)` 那行、Cartfile 里 `github "owner/repo" ~> 1.0` 那行，声明版三份都认。证据长这样：`podfile:JPush@~>5.0`。约束不是确切版本，照实写约束，version 字段留空；只有精确 pin（`pod 'X', '1.0.0'`、`.exact`、Cartfile `==`）才填 version，不拿约束冒充解析结果。test target 里的 pod 只给 medium 并标出来，它不进上架包。本地 `:path` pod 名字写在声明里，照样认——这正是锁文件扫不到、声明反而写得明明白白的那种。git 依赖的 URL 不进证据，只留 owner/repo，URL 里塞 token 的事见过太多了。传递依赖声明里没有，锁文件才有；两份都在扫工程目录会自动合并，确切版本以锁文件为准。64 个 SDK 里 50 个有 iOS 别名（pod 名 / SPM identity / 仓库名，手攒的，在 `cn_sdk_atlas/ios.py` 里），剩下的要么没 iOS 版（厂商推送、加固那批），要么我没把握它 pod 叫啥，宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
 
 丑话三句。第一，清单证明解析到了这个版本，不证明它链进了上架的 target，测试 target、macOS target 的依赖也在里面，申报前确认它真在出货的包里。第二，手动拖进工程的 `.xcframework`、本地路径依赖，清单里没有，单扫清单扫不到——本体能扫，见下面 iOS 本体一节，扫工程目录时会自动合并。第三，mediation adapter 是套娃，`AnyThinkSDK` 在只能报 TopOn，它带进来的 GDT adapter 里那份优量汇不会跟着报出来。还有 `UMCommon` 这种共用基础库，接推送也会带进来，单独出现只报 medium 候选，不实锤友盟统计；`JCore`、`AMapFoundation` 这种分不清接的是哪个的，干脆不映射。普通开源库（Alamofire 那种）不进未知候选，不然全是噪音。清单坏了、或者根本不是清单，直接报错 exit 2，不静默给你一份空结果。
 
@@ -422,6 +423,18 @@ cn-sdk-atlas scan my-app/   # gradle 清单 + keep 规则一起扫，双证据�
 丑话比 mapping 多一句：规则是人手贴的。SDK 删了规则没删、模板自带的、照文档预先贴了还没接的，都会报，所以单独一条 keep 只给 medium，`-dontwarn` 那种压警告的更弱、不帮别人凑 high。`com.umeng.**` 这种太宽的规则分不清统计/推送/分享哪个产品，三个都只给 low 候选，不替人猜；底下只有一个产品的宽规则才报它。注释掉的、成员块里引用的类型、否定模式都不算集成。没写规则的 SDK 这里看不见，没扫到不等于没接。
 
 当库用是 `scan_mapping("mapping.txt", load_dataset())`，keep 规则是 `scan_keep_rules("proguard-rules.pro", load_dataset())`。
+
+## H5 / 混合 app：扫 index.html 里的脚本
+
+还有一批 SDK 不走依赖清单，是一段 `<script>` 贴进页面的：百度统计 `hm.js`、友盟 CNZZ 的 `z_stat.php`、神策 `sensorsdata.min.js`、GrowingIO 的 `gio.js`、微信 `jweixin`、高德 JS API、极验 `gt.js`。混合 app 的 WebView 页、活动 H5 页里塞的都是这批，原生清单扫得再全也瞎。数据集里为此多了一条百度统计——它跟百度移动统计是两个产品，别混着报。
+
+```bash
+cn-sdk-atlas scan index.html
+cn-sdk-atlas scan src/main.ts   # sa-sdk-javascript / weixin-js-sdk / @amap/amap-jsapi-loader 的 import 也认
+cn-sdk-atlas scan my-hybrid-app/   # 目录里 html/js 跟原生清单一起合并，docs/examples/测试目录跳过
+```
+
+证据只留 host+path，长这样：`web:hm.baidu.com/hm.js`。query 一律不进证据，百度统计的站点 id、高德的 key、神策 `server_url` 里的 token 全在 query 里，抄进报告就是泄漏，这个口径写死了。脚本域名照各家公开 Web 接入文档，没把握的不写。注释掉的脚本不算；本地下载的 `sensorsdata.min.js` 只有文件名、神策数据接收地址单独出现，都只给 medium，两样弱证据不凑 high。丑话：页面里写了脚本地址不等于线上真加载了，模板占位符和文档示例分不出来；动态拼地址、服务端注入的看不见，没扫到不等于没接。
 
 ## 跨端工程：Flutter / React Native 扫依赖清单
 
@@ -597,11 +610,11 @@ cn-sdk-atlas list --format json
 
 交表之前自己核一遍，bro。真的。商店因为链接填错打回来的人多了去了，不差你一个。
 
-隐私政策链接这块我也不装。63 条里，33 条是真能对上那个 SDK 的开发者平台政策页（友盟、个推、极光、高德那种，写了每个 SDK 收集啥字段的；同厂商几条共用一页很正常），27 条只是厂商的隐私门户或者公司级政策（比如 `privacy.qq.com` 根路径，腾讯系 12 个 SDK 共用），剩下 3 条还没核实，干脆留空。每条都带 `privacy_url_scope`（`sdk` / `portal` / `none`）标明是哪种，申报表里门户链接会写「厂商隐私门户，非 SDK 专属页，请核实」，没核实的写「待补充」。拿门户根路径冒充 SDK 专属页骗你没意思，链接填错被拒得更快。
+隐私政策链接这块我也不装。64 条里，33 条是真能对上那个 SDK 的开发者平台政策页（友盟、个推、极光、高德那种，写了每个 SDK 收集啥字段的；同厂商几条共用一页很正常），28 条只是厂商的隐私门户或者公司级政策（比如 `privacy.qq.com` 根路径，腾讯系 12 个 SDK 共用），剩下 3 条还没核实，干脆留空。每条都带 `privacy_url_scope`（`sdk` / `portal` / `none`）标明是哪种，申报表里门户链接会写「厂商隐私门户，非 SDK 专属页，请核实」，没核实的写「待补充」。拿门户根路径冒充 SDK 专属页骗你没意思，链接填错被拒得更快。
 
 aab 也是。支持是真支持，`base/` 和 dynamic feature module 都扫，藏在 feature module 里的 SDK 一样要申报，这个没躲。但说实话，aab 的测试包是我照着文档布局和 aapt2 proto schema 自己构造的，没拿真实上架 Play 的 bundle 验过。你的真 `.aab` 扫出怪结果，开 issue 告诉我里面长啥样。
 
-还有混淆。63 个里有 26 个只有包名前缀指纹，dex 类名被混淆搅烂了，扫包这批基本就瞎了。工具会明说警告，不会装没事。补救是扫同一次构建的 `mapping.txt`，原始类名在里面；但 `-keep` 保住原名的类不在 mapping 里，那批还是得靠清单和本体对，见上面 mapping 一节。
+还有混淆。64 个里有 26 个只有包名前缀指纹，dex 类名被混淆搅烂了，扫包这批基本就瞎了。工具会明说警告，不会装没事。补救是扫同一次构建的 `mapping.txt`，原始类名在里面；但 `-keep` 保住原名的类不在 mapping 里，那批还是得靠清单和本体对，见上面 mapping 一节。
 
 ## 它到底怎么认的
 
@@ -627,7 +640,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 ## 数据在哪
 
-[`data/sdks.json`](https://github.com/nocoe-ohayo/cn-sdk-atlas/blob/main/data/sdks.json)，现在 63 条。统计、推送、广告、地图定位、支付、IM、RTC、崩溃、加固，都有。一条长这样：
+[`data/sdks.json`](https://github.com/nocoe-ohayo/cn-sdk-atlas/blob/main/data/sdks.json)，现在 64 条。统计、推送、广告、地图定位、支付、IM、RTC、崩溃、加固，都有。一条长这样：
 
 ```json
 {

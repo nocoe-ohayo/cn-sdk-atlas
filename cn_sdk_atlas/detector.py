@@ -204,7 +204,8 @@ class Match:
                     "pub", "npm", "ohpm", "upm", "edm4u",
                     "edm4u-pod", "podfile", "package-swift",
                     "cartfile", "pbxproj-spm", "bazel",
-                    "nuget", "vcpkg", "conan"}:
+                    "nuget", "vcpkg", "conan",
+                    "web", "web-import"}:
             # nuget/vcpkg/conan 是桌面包名带独立品牌词段
             # 命中，跟 upm/ohpm 一个口径；子串沾边走
             # *-name，测试/host/build 依赖走 *-test/
@@ -246,7 +247,8 @@ class Match:
                         "nuget-name", "nuget-test",
                         "vcpkg-name", "vcpkg-host",
                         "conan-name", "conan-build",
-                        "keep-shared", "keep-warn"}) >= 2:
+                        "keep-shared", "keep-warn",
+                        "web-local", "web-config"}) >= 2:
             return "high"
         return "medium"
 
@@ -288,6 +290,8 @@ class Match:
                 return "high（Bazel Maven 依赖清单命中）"
             if kinds & {"nuget", "vcpkg", "conan"}:
                 return "high（桌面依赖清单命中）"
+            if kinds & {"web", "web-import"}:
+                return "high（网页脚本地址命中）"
             if kinds & {"pub", "npm"}:
                 return "high（Flutter/RN 依赖清单命中）"
             if "ohpm" in kinds:
@@ -342,6 +346,10 @@ class Match:
             return "medium（仅测试/host/build 依赖里声明，不进上架包，申报前请剔除）"
         if kinds & {"edm4u-shared", "edm4u-pod-shared"}:
             return "medium（仅共用基础库命中，请人工确认接的是哪个）"
+        if kinds == {"web-local"}:
+            return "medium（仅本地脚本文件名命中，请人工确认）"
+        if kinds == {"web-config"}:
+            return "medium（仅数据接收地址配置命中，请人工确认）"
         if kinds == {"keep"}:
             return "medium（仅 keep 规则命中，可能是删 SDK 后剩的规则，请人工确认）"
         if kinds == {"keep-warn"}:
@@ -515,6 +523,16 @@ def load_dataset(path: str | Path | None = None) -> list[dict]:
         for key in sdk["meta_data_keys"]:
             if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in key):
                 raise ValueError(f"{path}: {sdk['id']} bad meta key {key!r}")
+        # web_hosts 是可选字段（网页 SDK 脚本域名），
+        # 有就验格式：只许主机名，不许塞 scheme/query
+        # 进来，证据里出现 token 就从这儿漏的
+        web_hosts = sdk.get("web_hosts", [])
+        if not isinstance(web_hosts, list) or not all(
+                isinstance(h, str) and re.fullmatch(
+                    r"(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+", h)
+                for h in web_hosts):
+            raise ValueError(
+                f"{path}: {sdk['id']} bad web_hosts")
         url = sdk["privacy_url"]
         if url and not url.startswith("https://"):
             # javascript:/data: 塞进申报表链接栏就是注入，数据集 PR 也得防
@@ -2169,6 +2187,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 注意：keep 规则里没认出已知 SDK，不等于没接——"
                 "没写规则的 SDK 这里看不见，写了的也可能是删 "
                 "SDK 后剩下的，申报前请结合依赖清单核对。")
+        elif source_kind == "web":
+            lines.append(
+                "> 注意：网页入口里没认出已知 SDK 脚本，不等于"
+                "没接——动态拼地址、服务端注入、没登记域名的"
+                "都看不见，申报前请结合工程核对。")
         elif source_kind == "snapshot":
             lines.append(
                 "> 注意：这是上次 scan 存的基线快照，不是现扫"
@@ -2241,6 +2264,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 这是扫源码 AndroidManifest.xml 的结果：组件/"
                 "meta-key 是声明不是 dex 实锤，依赖库合并进来"
                 "的组件不在里面，没报出来的不等于没接。")
+        if source_kind == "web":
+            lines.append(
+                "> 这是扫网页入口的结果：脚本地址写在页面里"
+                "不等于线上真加载了，模板占位符和示例代码"
+                "分不出来；动态拼地址的看不见。")
         if source_kind == "keep":
             lines.append(
                 "> 这是扫 keep 规则的结果：规则是人手贴的，"
@@ -2477,6 +2505,10 @@ def _empty_declaration_note(source_kind, lockfile) -> str:
         return ("注意：keep 规则里没匹配到已知 SDK，不等于"
                 "没集成——没写规则的 SDK 这里看不见，申报前"
                 "请结合依赖清单核对。")
+    if source_kind == "web":
+        return ("注意：网页入口里没匹配到已知 SDK 脚本，不"
+                "等于没集成——动态注入的看不见，申报前请"
+                "结合工程核对。")
     if source_kind == "snapshot":
         return ("注意：这是基线快照记录，不是现扫的包，"
                 "快照多旧结果就多旧。")
@@ -2528,6 +2560,10 @@ def _declaration_notes(matches, confirmed, source_kind,
         notes.append("本表来自扫源码 AndroidManifest.xml：依赖库"
                      "合并进来的组件不在这份里，没报出来的别漏申报，"
                      "申报前请结合依赖清单核对。")
+    if source_kind == "web" and confirmed:
+        notes.append("本表来自扫网页/H5 入口：脚本地址写在"
+                     "页面里不等于线上真加载，申报前确认它真在"
+                     "出货的页面里；动态注入的 SDK 这里看不见。")
     if source_kind == "keep" and confirmed:
         notes.append("本表来自扫 keep 规则：规则是人手贴的，"
                      "可能是删 SDK 后剩下的、也可能是预先贴了还没接，"

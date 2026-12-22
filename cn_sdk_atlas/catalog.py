@@ -36,7 +36,7 @@ _SCOPE_ZH = {
 }
 
 
-def sdk_aliases(sdk_id: str) -> dict:
+def sdk_aliases(sdk_id: str, sdk: dict | None = None) -> dict:
     """一个 SDK 在各依赖清单里的登记名。
     -> {平台: [(名字, 弱证据?)]}，没登记的平台是空列表。"""
     ios = [(name, weak) for name, (sid, weak)
@@ -61,11 +61,13 @@ def sdk_aliases(sdk_id: str) -> dict:
     desktop += [("+".join(sorted(combo)), False)
                 for combo, sid in _UNITY_COMBOS
                 if sid == sdk_id]
+    web = [(h, False) for h in (sdk or {}).get("web_hosts", [])]
     return {"ios": sorted(ios), "gradle": sorted(gradle),
             "pub": sorted(pub), "npm": sorted(npm),
             "harmony": sorted(harmony),
             "unity": sorted(set(unity)),
-            "desktop": sorted(set(desktop))}
+            "desktop": sorted(set(desktop)),
+            "web": sorted(web)}
 
 
 def _norm(text: str) -> str:
@@ -81,12 +83,13 @@ def find_sdks(sdks: list[dict], query: str) -> list[dict]:
     q_low, q_norm = q.lower(), _norm(q)
     exact, partial = [], []
     for s in sdks:
-        aliases = [name for names in sdk_aliases(s["id"]).values()
+        aliases = [name for names in
+                   sdk_aliases(s["id"], s).values()
                    for name, _ in names]
         fields = [s["id"], s["name_zh"], s["name_en"],
                   s["vendor"]] + aliases \
             + s["package_prefixes"] + s["so_files"] \
-            + s["meta_data_keys"]
+            + s["meta_data_keys"] + s.get("web_hosts", [])
         if any(q_low == f.lower() or q_norm == _norm(f)
                for f in fields):
             exact.append(s)
@@ -112,7 +115,7 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
     """每个扫描面能不能认出这个 SDK，靠什么。
     没登记别名的面明说认不出，不装全覆盖。"""
     aliases = aliases if aliases is not None \
-        else sdk_aliases(sdk["id"])
+        else sdk_aliases(sdk["id"], sdk)
     apk_bits = []
     if sdk["package_prefixes"]:
         apk_bits.append("包名 " + "、".join(
@@ -166,6 +169,12 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
             + "（-keep 保住原名的类不在 mapping 里）"
             if sdk["package_prefixes"]
             else "没登记包名前缀，mapping/seeds 里也认不出",
+        "网页/H5 脚本": "脚本域名 " + "、".join(
+            n for n, _ in aliases.get("web", []))
+            + "（证据只留 host+path，query 里的 id/key "
+              "不进报告）"
+            if aliases.get("web")
+            else "没登记网页脚本域名，index.html 里认不出",
         "proguard keep 规则": "包名模式靠包名前缀认："
             + "、".join(sdk["package_prefixes"])
             + "（单独一条只给 medium，规则可能是删 SDK "
@@ -176,7 +185,7 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
 
 
 def show_to_json(sdk: dict, sdks: list[dict]) -> str:
-    aliases = sdk_aliases(sdk["id"])
+    aliases = sdk_aliases(sdk["id"], sdk)
     payload = {
         **sdk,
         "data_types_zh": [DATA_TYPE_ZH.get(t, t)
@@ -192,7 +201,7 @@ def show_to_json(sdk: dict, sdks: list[dict]) -> str:
 
 
 def show_to_markdown(sdk: dict, sdks: list[dict]) -> str:
-    aliases = sdk_aliases(sdk["id"])
+    aliases = sdk_aliases(sdk["id"], sdk)
     shared = _shared_meta(sdks, sdk)
     types = "、".join(
         f"{t}（{DATA_TYPE_ZH[t]}）" if t in DATA_TYPE_ZH else t

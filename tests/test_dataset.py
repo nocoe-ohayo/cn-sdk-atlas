@@ -25,7 +25,8 @@ class TestDataset(unittest.TestCase):
             self.assertTrue(REQUIRED <= set(s), s["id"])
             # 每条至少得有一个能匹配的东西，不然就是摆设
             self.assertTrue(
-                s["package_prefixes"] or s["so_files"] or s["meta_data_keys"], s["id"]
+                s["package_prefixes"] or s["so_files"]
+                or s["meta_data_keys"] or s.get("web_hosts"), s["id"]
             )
             for p in s["package_prefixes"]:
                 self.assertRegex(p, r"^[a-zA-Z][\w]*(\.[\w]+)+$", (s["id"], p))
