@@ -28,6 +28,14 @@ CI 里发版前跑一遍，漏报当场红。--allow 放行的照样
 列出来，只是不触发 exit 1，跟 scan 的 --allow 一个
 口径。low 候选不算未申报，单独一节提醒，它本来就
 分不清是哪个。
+
+check --fix 修好的.csv 还能直接把修好的申报表写出来：
+漏报的 SDK 补上行、空栏和占位符拿数据集填、重复行
+删掉。你手填的非空字段一字不动——你填的链接可能比
+数据集新、可选功能可能真没开，工具没资格覆盖。
+申报了但没检出的、名字对不上数据集的，原样保留并
+标出来：扫不到不等于没接（静态链接、混淆都可能），
+删不删你决定。low 候选不补，它连是哪个都没确认。
 """
 
 import csv
@@ -37,7 +45,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .detector import DATA_TYPE_ZH, Match, _esc
+from .detector import (DATA_TYPE_ZH, DECLARATION_HEADER,
+                       Match, _declaration_row, _esc,
+                       _privacy_cell, _sheet_cell)
 
 MAX_DECLARED_BYTES = 16 * 1024 * 1024
 
@@ -401,7 +411,8 @@ def check_declared(matches: list[Match], declared: list[str],
 
 
 def check_to_markdown(result: CheckResult, input_name: str = "",
-                      allowed: set[str] | None = None) -> str:
+                      allowed: set[str] | None = None,
+                      fixed=None) -> str:
     allowed = allowed or set()
     lines = [f"## 申报对账：{_esc(input_name)}" if input_name
              else "## 申报对账", ""]
@@ -462,13 +473,33 @@ def check_to_markdown(result: CheckResult, input_name: str = "",
             f"low 候选 {len(result.candidates)} 个不算未申报，"
             f"但确认一下是不是真接了：{names}。")
         lines.append("")
+    if fixed is not None:
+        lines.append("修好的申报表已写出：补了 "
+                     f"{len(fixed.added)} 个漏报行、填了 "
+                     f"{len(fixed.filled)} 个空栏、删了 "
+                     f"{len(fixed.dropped_duplicates)} 个重复行；"
+                     f"申报了没检出的 {len(fixed.kept_missing)} 个、"
+                     f"对不上数据集的 {len(fixed.kept_unresolved)} 个"
+                     "原样保留（扫不到不等于没接，删不删你决定）。"
+                     "你手填的非空字段没动。")
+        lines.append("")
+        if fixed.remaining_errors:
+            lines.append("⚠️ 修完还剩 "
+                         f"{len(fixed.remaining_errors)} 处字段"
+                         "空缺，数据集也没得填，自己补：")
+            lines.append("")
+            for issue in fixed.remaining_errors:
+                lines.append(f"- {_esc(issue.declared_name)}"
+                             f"（{_esc(issue.field)}）")
+            lines.append("")
     for w in result.warnings:
         lines.append(f"> ⚠️ {_esc(w)}")
     return "\n".join(lines).rstrip() + "\n"
 
 
 def check_to_json(result: CheckResult,
-                  allowed: set[str] | None = None) -> str:
+                  allowed: set[str] | None = None,
+                  fixed=None) -> str:
     allowed = allowed or set()
 
     def brief(m: Match):
@@ -495,4 +526,167 @@ def check_to_json(result: CheckResult,
             for i in result.field_issues],
         "warnings": result.warnings,
     }
+    if fixed is not None:
+        payload["fixed"] = {
+            "added": fixed.added,
+            "filled": fixed.filled,
+            "dropped_duplicates": fixed.dropped_duplicates,
+            "kept_missing": fixed.kept_missing,
+            "kept_unresolved": fixed.kept_unresolved,
+            "remaining_errors": [
+                {"id": i.sdk_id, "declared": i.declared_name,
+                 "field": i.field, "message": i.message}
+                for i in fixed.remaining_errors],
+        }
     return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+@dataclass
+class FixedDeclaration:
+    """--fix 写出来的修好申报表 + 它动了什么。
+
+    rows 是六栏（跟申报表表头一一对应）的字符串行，
+    顺序：你原来的行序在前（删重复），补上的漏报行
+    在后——版本控制里 diff 最小，别把整张表重排。
+    remaining_errors 是修完还剩的字段 error（数据集
+    也没链接可填、或没收录的 SDK 字段空着），exit 1
+    看它，不看修之前的问题：修好了还红没道理。
+    """
+    rows: list[list[str]] = field(default_factory=list)
+    added: list[str] = field(default_factory=list)
+    filled: list[str] = field(default_factory=list)
+    dropped_duplicates: list[str] = field(default_factory=list)
+    kept_missing: list[str] = field(default_factory=list)
+    kept_unresolved: list[str] = field(default_factory=list)
+    remaining_errors: list[FieldIssue] = field(
+        default_factory=list)
+
+
+def _is_placeholder(value: str | None) -> bool:
+    return not value or not value.strip() \
+        or value.strip().startswith("待补充")
+
+
+def build_fixed_declaration(matches: list[Match],
+                            rows: list[DeclaredRow],
+                            sdks: list[dict],
+                            allowed: set[str] | None = None
+                            ) -> FixedDeclaration:
+    """申报行 + 检出结果 -> 修好的申报表。
+
+    原则就一条：你填了的非空字段不覆盖。链接你填的
+    可能比数据集新，数据类型少报可能是可选功能真没
+    开，工具只补空缺和漏行，剩下的提醒归 check 报告。
+    """
+    allowed = allowed or set()
+    index = _name_index(sdks)
+    by_id = {s["id"]: s for s in sdks}
+    detected = {m.sdk["id"]: m for m in matches
+                if m.confidence != "low"}
+    fixed = FixedDeclaration()
+    seen_ids: set[str] = set()
+    seen_unresolved: set[str] = set()
+    row_ids: list[str] = []  # 和 rows 平行，算 remaining 用
+
+    for row in rows:
+        sdk_id = index.get(_norm_name(row.name)) \
+            or index.get(row.name.strip().lower())
+        if not sdk_id:
+            if row.name in seen_unresolved:
+                fixed.dropped_duplicates.append(row.name)
+                continue
+            seen_unresolved.add(row.name)
+            fixed.kept_unresolved.append(row.name)
+            fixed.rows.append([
+                row.name, row.vendor or "", row.purpose or "",
+                row.data_types or "", row.privacy_url or "",
+                "数据集未收录，请确认"])
+            row_ids.append("")
+            continue
+        if sdk_id in seen_ids:
+            fixed.dropped_duplicates.append(row.name)
+            continue
+        seen_ids.add(sdk_id)
+        sdk = by_id[sdk_id]
+        match = detected.get(sdk_id)
+        if match is not None:
+            base = _declaration_row(match, allowed)
+        else:
+            fixed.kept_missing.append(row.name)
+            base = [sdk["name_zh"], sdk["vendor"],
+                    sdk.get("purpose") or "待补充",
+                    "、".join(DATA_TYPE_ZH.get(t, t)
+                              for t in sdk.get("data_types", [])),
+                    _privacy_cell(sdk),
+                    "未检出，请确认是否还集成"]
+        # 名字保留你写的（商店认的可能是这个写法），
+        # 其余四栏：你填了就用你的，空/占位才拿数据集补
+        out = [row.name]
+        for col, user_value in enumerate(
+                (row.vendor, row.purpose, row.data_types,
+                 row.privacy_url), start=1):
+            if _is_placeholder(user_value):
+                if user_value is not None:
+                    fixed.filled.append(
+                        f"{row.name}：{DECLARATION_HEADER[col]}")
+                out.append(base[col])
+            else:
+                out.append(user_value.strip())
+        out.append(base[5])
+        fixed.rows.append(out)
+        row_ids.append(sdk_id)
+
+    for m in matches:
+        if m.confidence == "low" or m.sdk["id"] in seen_ids:
+            continue  # low 没确认是哪个，不补行
+        seen_ids.add(m.sdk["id"])
+        fixed.added.append(m.sdk["id"])
+        fixed.rows.append(_declaration_row(m, allowed))
+        row_ids.append(m.sdk["id"])
+
+    for cells, sdk_id in zip(fixed.rows, row_ids):
+        for col, field_name in ((1, "vendor"), (2, "purpose"),
+                                (3, "data_types"),
+                                (4, "privacy_url")):
+            value = cells[col].strip()
+            bare = re.split(r"[（(]", value,
+                            maxsplit=1)[0].strip()
+            bad = _is_placeholder(value) or (
+                field_name == "privacy_url"
+                and not bare.startswith("https://"))
+            if bad:
+                fixed.remaining_errors.append(FieldIssue(
+                    sdk_id, cells[0], field_name, "error",
+                    f"{DECLARATION_HEADER[col]}修完还是空的/"
+                    "占位符/非 https，数据集也没得填，"
+                    "自己补上再交"))
+    return fixed
+
+
+def _fixed_sheet(fixed: FixedDeclaration,
+                 delimiter: str) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=delimiter,
+                        lineterminator="\n")
+    writer.writerow(DECLARATION_HEADER)
+    for row in fixed.rows:
+        # 你手填的格子也过公式注入防护，= 开头的照样掐
+        writer.writerow([_sheet_cell(c) for c in row])
+    return buf.getvalue()
+
+
+def fixed_to_csv(fixed: FixedDeclaration) -> str:
+    return _fixed_sheet(fixed, ",")
+
+
+def fixed_to_tsv(fixed: FixedDeclaration) -> str:
+    return _fixed_sheet(fixed, "\t")
+
+
+def fixed_to_markdown(fixed: FixedDeclaration) -> str:
+    lines = ["| " + " | ".join(DECLARATION_HEADER) + " |",
+             "|---|---|---|---|---|---|"]
+    for row in fixed.rows:
+        lines.append("| " + " | ".join(_esc(c) for c in row)
+                     + " |")
+    return "\n".join(lines) + "\n"

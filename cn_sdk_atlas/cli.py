@@ -22,6 +22,7 @@
     python -m cn_sdk_atlas scan app.apk --format json --permissions -o baseline.json  # 存基线快照
     python -m cn_sdk_atlas diff baseline.json new.apk --fail-on-change  # 旧包不用留着
     python -m cn_sdk_atlas check app.apk declared.csv  # 申报表对账，漏报 exit 1
+    python -m cn_sdk_atlas check app.apk declared.csv --fix declared-fixed.csv  # 修好的表直接写出来
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
     python -m cn_sdk_atlas privacy app.ipa       # Apple 隐私标签/Google Data safety 草稿
     python -m cn_sdk_atlas matrix free.apk paid.apk app.ipa  # 多包矩阵，哪个 SDK 在哪个包
@@ -50,8 +51,10 @@ from .gradle import find_dep_files
 from .crossplat import find_cross_files
 from .harmony import find_harmony_files
 from .ios import find_lockfiles, scan_any_detailed
-from .declared import (check_declared, check_to_json,
-                       check_to_markdown, read_declared_rows)
+from .declared import (build_fixed_declaration, check_declared,
+                       check_to_json, check_to_markdown,
+                       fixed_to_csv, fixed_to_markdown,
+                       fixed_to_tsv, read_declared_rows)
 from .matrix import (build_matrix, check_expectations,
                      matrix_to_csv, matrix_to_json,
                      matrix_to_markdown)
@@ -215,6 +218,12 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("--no-fail", action="store_true",
                          help="report only, exit 0 even if "
                               "undeclared SDKs are found")
+    p_check.add_argument(
+        "--fix", metavar="PATH",
+        help="write a fixed declaration table (.csv/.tsv/.md): "
+             "undeclared SDKs added, blank fields filled, "
+             "your filled fields untouched "
+             "(修好的申报表写到这个文件)")
     p_check.add_argument("--data", default=argparse.SUPPRESS,
                          help="path to sdks.json (default: bundled dataset)")
     _add_allow_args(p_check)
@@ -504,6 +513,26 @@ def _check(args, sdks) -> int:
         print(f"error: refusing to overwrite input file "
               f"{_esc(args.output)}", file=sys.stderr)
         return 2
+    fix_suffix = Path(args.fix).suffix.lower() if args.fix else ""
+    if args.fix and fix_suffix not in (".csv", ".tsv", ".md",
+                                       ".markdown"):
+        print("error: --fix path must end in .csv, .tsv or "
+              ".md (格式看后缀)", file=sys.stderr)
+        return 2
+    if args.fix and _would_overwrite(args.fix, inputs,
+                                     args.data):
+        # 修好的表写回原申报表等于把你手填的版本冲掉，
+        # 先写新文件，自己对完再替换
+        print(f"error: refusing to overwrite input file "
+              f"{_esc(args.fix)} with --fix; write a new "
+              "file and replace it yourself after review",
+              file=sys.stderr)
+        return 2
+    if args.fix and args.output and \
+            Path(args.fix).resolve() == Path(args.output).resolve():
+        print("error: --fix and -o point at the same file",
+              file=sys.stderr)
+        return 2
     try:
         rows = read_declared_rows(declared_path)
         result = scan_any_detailed(apk, sdks)
@@ -515,8 +544,28 @@ def _check(args, sdks) -> int:
                            [r.name for r in rows], sdks,
                            rows=rows)
     check.warnings = list(result.warnings)
-    out = check_to_json(check, allowed) if args.format == "json" \
-        else check_to_markdown(check, apk.name, allowed)
+    fixed = None
+    if args.fix:
+        fixed = build_fixed_declaration(result.matches, rows,
+                                        sdks, allowed)
+        text = fixed_to_tsv(fixed) if fix_suffix == ".tsv" \
+            else fixed_to_markdown(fixed) \
+            if fix_suffix in (".md", ".markdown") \
+            else fixed_to_csv(fixed)
+        try:
+            Path(args.fix).write_text(text, encoding="utf-8")
+        except OSError as e:
+            print(f"error: failed to write {_esc(args.fix)}: "
+                  f"{_esc(str(e))}", file=sys.stderr)
+            return 2
+        print(f"wrote fixed declaration {_esc(args.fix)} "
+              f"(added {len(fixed.added)}, filled "
+              f"{len(fixed.filled)}, kept "
+              f"{len(fixed.kept_missing) + len(fixed.kept_unresolved)} "
+              "unconfirmed rows)", file=sys.stderr)
+    out = check_to_json(check, allowed, fixed) \
+        if args.format == "json" \
+        else check_to_markdown(check, apk.name, allowed, fixed)
     if args.output:
         try:
             Path(args.output).write_text(out, encoding="utf-8")
@@ -528,6 +577,14 @@ def _check(args, sdks) -> int:
               f"({len(check.undeclared)} undeclared SDKs)")
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
+    if fixed is not None:
+        # 修过了就看修完还剩什么：漏报行补上了、空栏
+        # 填上了，不该再红；数据集也没得填的字段还空着，
+        # 那才 exit 1。申报了没检出的保留行不红，跟
+        # 普通 check 一个口径
+        remaining = [i for i in fixed.remaining_errors
+                     if i.sdk_id not in allowed]
+        return 1 if remaining and not args.no_fail else 0
     gated = [m for m in check.undeclared
              if m.sdk["id"] not in allowed]
     # 字段 error（厂商/用途/链接空着这种）交上去一样被
