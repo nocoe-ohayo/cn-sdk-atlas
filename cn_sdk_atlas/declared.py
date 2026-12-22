@@ -15,10 +15,19 @@ SDK 名字/id 的纯文本。名字怎么对：数据集 id、中文名、
 可能是数据集没收录的 SDK，也可能是名字写错了，
 两种都得人看一眼，不能静默吞掉。
 
-退出码：有未申报的检出 SDK 就 exit 1，CI 里发版前跑一遍，
-漏报当场红。--allow 放行的照样列出来，只是不触发 exit 1，
-跟 scan 的 --allow 一个口径。low 候选不算未申报，
-单独一节提醒，它本来就分不清是哪个。
+不光对名字。申报表带了厂商/用途/数据类型/隐私链接
+这几栏的，逐栏也对：栏空着、链接是占位符「待补充」
+这种交上去必被打回来的算 error；厂商跟数据集对不上、
+数据类型少报多报、链接跟数据集登记的不一样算提醒——
+数据集是照公开文档攒的、没逐个实测，你填的可能才是
+对的（链接更新了、可选功能没开），提醒你看一眼，
+不替你判死刑。纯文本清单没有栏，就只对名字。
+
+退出码：有未申报的检出 SDK、或字段 error，就 exit 1，
+CI 里发版前跑一遍，漏报当场红。--allow 放行的照样
+列出来，只是不触发 exit 1，跟 scan 的 --allow 一个
+口径。low 候选不算未申报，单独一节提醒，它本来就
+分不清是哪个。
 """
 
 import csv
@@ -28,9 +37,30 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .detector import Match, _esc
+from .detector import DATA_TYPE_ZH, Match, _esc
 
 MAX_DECLARED_BYTES = 16 * 1024 * 1024
+
+
+@dataclass
+class DeclaredRow:
+    """申报表一行。字段是 None = 这份文件根本没有这一栏
+    （纯文本清单、只有名字的 csv），不对它做字段检查；
+    是空字符串 = 有这一栏但没填，那是要报的。"""
+    name: str
+    vendor: str | None = None
+    purpose: str | None = None
+    data_types: str | None = None
+    privacy_url: str | None = None
+
+
+@dataclass
+class FieldIssue:
+    sdk_id: str
+    declared_name: str
+    field: str          # vendor / purpose / data_types / privacy_url / row
+    severity: str       # error（交上去大概率被打回来）/ warn（提醒确认）
+    message: str
 
 
 @dataclass
@@ -45,6 +75,8 @@ class CheckResult:
         field(default_factory=list)
     # low 候选，单独提醒不算未申报
     candidates: list[Match] = field(default_factory=list)
+    # 申报表字段问题（厂商/用途/数据类型/隐私链接逐栏对的）
+    field_issues: list[FieldIssue] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -64,56 +96,112 @@ def _name_index(sdks: list[dict]) -> dict[str, str]:
     return index
 
 
-def parse_declared(text: str, filename: str = "") -> list[str]:
-    """申报文件 -> 申报条目原文列表（第一列/每行一个）。
+# 申报表表头 -> 字段。自己导出的六栏和商店表格常见的
+# 叫法都认；认不出的栏不猜，宁可只对名字。
+_HEADER_FIELDS = {
+    "sdk 名称": "name", "sdk名称": "name", "sdk": "name",
+    "名称": "name", "name": "name",
+    "提供方": "vendor", "服务商": "vendor", "厂商": "vendor",
+    "vendor": "vendor",
+    "使用目的": "purpose", "用途": "purpose",
+    "purpose": "purpose",
+    "收集个人信息类型": "data_types",
+    "收集的个人信息类型": "data_types",
+    "个人信息类型": "data_types", "数据类型": "data_types",
+    "data_types": "data_types",
+    "隐私政策链接": "privacy_url", "隐私链接": "privacy_url",
+    "隐私政策": "privacy_url", "privacy_url": "privacy_url",
+}
+
+# 自己导出申报表时低置信区前面那行标记，不是申报条目
+_CANDIDATE_MARKER = "待人工确认（低置信候选"
+
+
+def _clean_cell(cell: str) -> str:
+    # csv 公式注入防护加的前导单引号、markdown 转义的竖线，
+    # 读回来要还原，不然厂商名对不上
+    cell = cell.strip().replace("\\|", "|")
+    return cell[1:] if cell.startswith("'") else cell
+
+
+def _rows_from_table(table: list[list[str]]) -> list[DeclaredRow]:
+    rows = []
+    columns: dict[int, str] | None = None
+    for cells in table:
+        cells = [_clean_cell(c) for c in cells]
+        if not cells or not any(cells):
+            continue
+        if set(cells[0]) <= set("-: "):
+            continue  # markdown 分隔行
+        header = {i: _HEADER_FIELDS[c.lower()]
+                  for i, c in enumerate(cells)
+                  if c.lower() in _HEADER_FIELDS}
+        if "name" in header.values():
+            columns = header  # 表头（低置信区会重复一遍）
+            continue
+        if cells[0].startswith(_CANDIDATE_MARKER):
+            continue
+        if columns:
+            values = {f: (cells[i] if i < len(cells) else "")
+                      for i, f in columns.items()}
+            if not values.get("name"):
+                continue
+            rows.append(DeclaredRow(
+                name=values["name"],
+                vendor=values.get("vendor"),
+                purpose=values.get("purpose"),
+                data_types=values.get("data_types"),
+                privacy_url=values.get("privacy_url")))
+        elif cells[0]:
+            # 没表头就只认第一列是名字，其余栏顺序不猜
+            rows.append(DeclaredRow(name=cells[0]))
+    return rows
+
+
+def parse_declared_rows(text: str,
+                        filename: str = "") -> list[DeclaredRow]:
+    """申报文件 -> 申报行列表（名字 + 有的字段）。
     认不出格式抛 ValueError，别拿空清单去对账，
     那样全部 SDK 都成未申报，纯属吓人。"""
     stripped = text.strip()
     if not stripped:
         raise ValueError("declared file is empty")
     if stripped.startswith(("[", "{")):
-        return _parse_declared_json(stripped)
+        return _parse_declared_json_rows(stripped)
     lines = [ln for ln in text.splitlines() if ln.strip()]
-    # markdown 表格：| SDK 名称 | ... |，跳表头和分隔行
     if any(ln.lstrip().startswith("|") for ln in lines):
-        entries = []
-        for ln in lines:
-            cells = [c.strip() for c in ln.strip().strip("|")
-                     .split("|")]
-            if not cells or not cells[0]:
-                continue
-            if set(cells[0]) <= set("-: "):
-                continue  # 分隔行
-            if cells[0] in ("SDK 名称", "SDK", "名称"):
-                continue  # 表头
-            entries.append(cells[0])
-        if entries:
-            return entries
+        table = [[c.strip() for c in ln.strip().strip("|")
+                  .split("|")]
+                 for ln in lines
+                 if ln.lstrip().startswith("|")]
+        rows = _rows_from_table(table)
+        if rows:
+            return rows
         raise ValueError("no SDK rows in declared markdown table")
-    # csv/tsv：第一列是名字，表头跳过。分隔符看第一行
     first = lines[0]
     if "\t" in first or "," in first:
         delim = "\t" if "\t" in first else ","
-        entries = []
-        for row in csv.reader(io.StringIO(text), delimiter=delim):
-            if not row or not row[0].strip():
-                continue
-            cell = row[0].strip().lstrip("'")
-            if cell in ("SDK 名称", "SDK", "名称"):
-                continue
-            entries.append(cell)
-        if entries:
-            return entries
+        table = list(csv.reader(io.StringIO(text),
+                                delimiter=delim))
+        rows = _rows_from_table(table)
+        if rows:
+            return rows
         raise ValueError("no SDK rows in declared csv/tsv")
     # 纯文本一行一个，# 是注释
-    entries = [ln.split("#", 1)[0].strip() for ln in lines]
-    entries = [e for e in entries if e]
-    if not entries:
+    rows = [DeclaredRow(name=ln.split("#", 1)[0].strip())
+            for ln in lines]
+    rows = [r for r in rows if r.name]
+    if not rows:
         raise ValueError("no SDK entries in declared file")
-    return entries
+    return rows
 
 
-def _parse_declared_json(text: str) -> list[str]:
+def parse_declared(text: str, filename: str = "") -> list[str]:
+    """申报文件 -> 申报条目原文列表（只要名字时用这个）。"""
+    return [r.name for r in parse_declared_rows(text, filename)]
+
+
+def _parse_declared_json_rows(text: str) -> list[DeclaredRow]:
     try:
         doc = json.loads(text)
     except json.JSONDecodeError as e:
@@ -123,21 +211,37 @@ def _parse_declared_json(text: str) -> list[str]:
         doc = doc.get("matches") or doc.get("sdks") or []
     if not isinstance(doc, list):
         raise ValueError("declared JSON is not a list")
-    entries = []
+    rows = []
     for item in doc:
         if isinstance(item, str):
-            entries.append(item)
+            rows.append(DeclaredRow(name=item))
         elif isinstance(item, dict):
-            for key in ("id", "name_zh", "name", "name_en"):
-                if isinstance(item.get(key), str) and item[key]:
-                    entries.append(item[key])
-                    break
-    if not entries:
+            name = next((item[k] for k in
+                         ("id", "name_zh", "name", "name_en")
+                         if isinstance(item.get(k), str)
+                         and item[k]), None)
+            if not name:
+                continue
+            types = item.get("data_types")
+            if isinstance(types, list):
+                types = "、".join(str(t) for t in types)
+            rows.append(DeclaredRow(
+                name=name,
+                vendor=item.get("vendor")
+                if isinstance(item.get("vendor"), str) else None,
+                purpose=item.get("purpose")
+                if isinstance(item.get("purpose"), str) else None,
+                data_types=types if isinstance(types, str)
+                else None,
+                privacy_url=item.get("privacy_url")
+                if isinstance(item.get("privacy_url"), str)
+                else None))
+    if not rows:
         raise ValueError("no SDK entries in declared JSON")
-    return entries
+    return rows
 
 
-def read_declared(path: str | Path) -> list[str]:
+def read_declared_rows(path: str | Path) -> list[DeclaredRow]:
     p = Path(path)
     size = p.stat().st_size
     if size > MAX_DECLARED_BYTES:
@@ -149,24 +253,135 @@ def read_declared(path: str | Path) -> list[str]:
     except UnicodeDecodeError:
         raise ValueError(
             f"{p.name}: not valid UTF-8 text") from None
-    return parse_declared(text, p.name)
+    return parse_declared_rows(text, p.name)
+
+
+def read_declared(path: str | Path) -> list[str]:
+    return [r.name for r in read_declared_rows(path)]
+
+
+def _norm_vendor(text: str) -> str:
+    return re.sub(r"[\s（）()·,，.。\-_]+", "", text).lower()
+
+
+def _check_row_fields(row: DeclaredRow, sdk: dict) -> list[FieldIssue]:
+    issues = []
+
+    def add(field_name, severity, message):
+        issues.append(FieldIssue(sdk["id"], row.name, field_name,
+                                 severity, message))
+
+    if row.vendor is not None:
+        if not row.vendor.strip():
+            add("vendor", "error", "提供方一栏空着，交上去会被打回来")
+        else:
+            declared = _norm_vendor(row.vendor)
+            known = _norm_vendor(sdk.get("vendor", ""))
+            # 填品牌简称（极光）或全称都算对，互为子串就放行；
+            # 完全对不上才提醒——主体写错是真会被拒的，
+            # 但也可能是代理商/子公司，所以只提醒不判死
+            if declared and known and declared not in known \
+                    and known not in declared:
+                add("vendor", "warn",
+                    f"提供方填的是「{row.vendor}」，数据集登记的"
+                    f"是「{sdk.get('vendor', '')}」，确认主体没写错")
+    if row.purpose is not None:
+        if not row.purpose.strip() or \
+                row.purpose.strip().startswith("待补充"):
+            add("purpose", "error", "使用目的没填（或还是占位符）")
+    if row.data_types is not None:
+        if not row.data_types.strip():
+            add("data_types", "error",
+                "收集个人信息类型一栏空着")
+        else:
+            zh_to_id = {v: k for k, v in DATA_TYPE_ZH.items()}
+            declared_types, unknown = set(), []
+            for token in re.split(r"[、,，/;；\s]+",
+                                  row.data_types):
+                token = token.strip()
+                if not token:
+                    continue
+                if token in zh_to_id:
+                    declared_types.add(zh_to_id[token])
+                elif token in DATA_TYPE_ZH:
+                    declared_types.add(token)
+                else:
+                    unknown.append(token)
+            known_types = set(sdk.get("data_types", []))
+            missing = known_types - declared_types
+            extra = declared_types - known_types
+            if missing:
+                names = "、".join(DATA_TYPE_ZH.get(t, t)
+                                  for t in sorted(missing))
+                add("data_types", "warn",
+                    f"少报了 {names}（数据集登记这个 SDK 会收，"
+                    "确认是真没开这个功能还是漏填）")
+            if extra:
+                names = "、".join(DATA_TYPE_ZH.get(t, t)
+                                  for t in sorted(extra))
+                add("data_types", "warn",
+                    f"多报了 {names}（数据集没登记，"
+                    "确认是不是别的 SDK 的写串行了）")
+            if unknown:
+                add("data_types", "warn",
+                    "这几项认不出是什么数据类型："
+                    + "、".join(unknown))
+    if row.privacy_url is not None:
+        url = row.privacy_url.strip()
+        # 自己导出时加的标注不是链接的一部分，剥掉再比
+        url = re.split(r"[（(]", url, maxsplit=1)[0].strip()
+        if not url or url.startswith("待补充"):
+            add("privacy_url", "error",
+                "隐私政策链接没填（或还是「待补充」占位符）")
+        elif not url.startswith("https://"):
+            add("privacy_url", "error",
+                f"隐私政策链接不是 https:// 开头：{url}")
+        else:
+            known_url = sdk.get("privacy_url") or ""
+            if known_url and url != known_url:
+                add("privacy_url", "warn",
+                    f"链接跟数据集登记的不一样（申报 {url}，"
+                    f"数据集 {known_url}），确认填的是这个 SDK "
+                    "的政策页、不是抄错行")
+            elif known_url and \
+                    sdk.get("privacy_url_scope") == "portal":
+                add("privacy_url", "warn",
+                    "这个链接只是厂商隐私门户、不是 SDK 专属页，"
+                    "商店可能不认，找找有没有专属页")
+    return issues
 
 
 def check_declared(matches: list[Match], declared: list[str],
-                   sdks: list[dict]) -> CheckResult:
+                   sdks: list[dict],
+                   rows: list[DeclaredRow] | None = None
+                   ) -> CheckResult:
     """检出结果跟申报条目对账。申报条目先归一到数据集 id，
-    对不上的留原文单独报。"""
+    对不上的留原文单独报。给了 rows（带字段的申报行）
+    就顺带逐栏查字段问题。"""
     index = _name_index(sdks)
+    by_id = {s["id"]: s for s in sdks}
+    if rows is None:
+        rows = [DeclaredRow(name=name) for name in declared]
     declared_ids: dict[str, str] = {}   # sdk id -> 申报原文
     unresolved: list[str] = []
-    for entry in declared:
+    result = CheckResult()
+    seen_ids: set[str] = set()
+    for row in rows:
+        entry = row.name
         sdk_id = index.get(_norm_name(entry)) \
             or index.get(entry.strip().lower())
-        if sdk_id:
-            declared_ids.setdefault(sdk_id, entry)
-        elif entry not in unresolved:
-            unresolved.append(entry)
-    result = CheckResult()
+        if not sdk_id:
+            if entry not in unresolved:
+                unresolved.append(entry)
+            continue
+        if sdk_id in seen_ids:
+            result.field_issues.append(FieldIssue(
+                sdk_id, entry, "row", "warn",
+                "申报表里重复出现了这一行，删掉一行"))
+        seen_ids.add(sdk_id)
+        declared_ids.setdefault(sdk_id, entry)
+        result.field_issues += _check_row_fields(
+            row, by_id[sdk_id])
     detected_ids = set()
     for m in matches:
         if m.confidence == "low":
@@ -212,6 +427,22 @@ def check_to_markdown(result: CheckResult, input_name: str = "",
         names = "、".join(m.sdk["name_zh"] for m in result.ok)
         lines.append(f"已申报且检出 {len(result.ok)} 个：{names}。")
         lines.append("")
+    if result.field_issues:
+        errors = [i for i in result.field_issues
+                  if i.severity == "error"]
+        lines.append(
+            f"申报表字段问题 {len(result.field_issues)} 处"
+            f"（error {len(errors)} 处交上去大概率被打回来，"
+            "其余是提醒确认，数据集登记的也可能过时）：")
+        lines.append("")
+        for issue in result.field_issues:
+            mark = "⚠️" if issue.severity == "error" else "提醒"
+            tag = " (allowlisted)" \
+                if issue.sdk_id in allowed else ""
+            lines.append("- {} {}（{}）{}：{}".format(
+                mark, _esc(issue.declared_name),
+                _esc(issue.field), tag, _esc(issue.message)))
+        lines.append("")
     if result.declared_missing:
         lines.append(
             f"申报了但没检出 {len(result.declared_missing)} 个"
@@ -255,6 +486,13 @@ def check_to_json(result: CheckResult,
             {"declared": entry, "id": sdk_id}
             for entry, sdk_id in result.declared_missing],
         "candidates": [brief(m) for m in result.candidates],
+        "field_issues": [
+            {"id": i.sdk_id, "declared": i.declared_name,
+             "field": i.field, "severity": i.severity,
+             "message": i.message,
+             **({"allowed": True} if i.sdk_id in allowed
+                else {})}
+            for i in result.field_issues],
         "warnings": result.warnings,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)

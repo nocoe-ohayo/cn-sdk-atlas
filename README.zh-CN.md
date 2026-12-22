@@ -3,7 +3,8 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
-0.16.0 新加的在主 README 里：`matrix` 多包矩阵，渠道包/flavor/Android+iOS+鸿蒙一起扫摆成表，`--only-diff` 只看不一样的行，`--expect`/`--forbid` 给 CI 当门禁。
+0.17.0 新加的在主 README 里：`check` 深化到字段级，申报表的提供方/用途/数据类型/隐私链接逐栏对，空栏和占位符 exit 1，对不上数据集的只提醒不判死。
+0.16.0 的在主 README 里：`matrix` 多包矩阵，渠道包/flavor/Android+iOS+鸿蒙一起扫摆成表，`--only-diff` 只看不一样的行，`--expect`/`--forbid` 给 CI 当门禁。
 0.15.0 的在主 README 里：`privacy` 把检出的 SDK 翻成 Apple App Privacy 隐私标签和 Google Play Data safety 草稿，映射拿不准的、包里判断不了的（是否关联用户/共享）明说需确认，不替你填。
 0.14.0 的在主 README 里：申报对账 `check`，扫出来的 SDK 跟你要交的申报清单（csv/tsv/markdown/json/纯文本）对一遍，漏报 exit 1，申报了没检出的也列出来。
 0.13.0 的：鸿蒙扫描，`oh-package.json5`/`oh-package-lock.json5` 按品牌词认依赖，`.hap`/`.app`/`.har` 本体认 .so 指纹和 abc 字符串里的包名前缀，diff 能比 ohos 权限增减。

@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。申报表填完还能拿 `check` 跟扫出来的对一遍账。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -319,6 +319,8 @@ cn-sdk-atlas check app.apk declared.txt --format json   # 给程序吃
 
 申报文件认四种长相：自己导出的申报表 csv/tsv、申报表 markdown、scan 的 json 输出、一行一个 SDK 名字/id 的纯文本。名字对法宽松，数据集 id、中文名、英文名都认，「极光推送 (JPush)」和「极光推送」是一回事。对账结果三堆：检出了但没申报的（这堆交上去大概率被打回来，exit 1 就是它触发的）、已申报且检出的、申报了但没检出的（可能早就删了，也可能名字写错了对不上数据集，单独列出来自己确认）。low 候选不算未申报，单独提醒一句。`--allow` 放行的照样列、只是不触发 exit 1，跟 scan 一个口径；只想看报告不想红就 `--no-fail`。
 
+不光对名字。申报表带了提供方/使用目的/收集个人信息类型/隐私政策链接这几栏的（自己导出的 csv/tsv/markdown、scan 的 json 都有），逐栏也对：栏空着、链接还是「待补充」占位符、链接不是 https，这种交上去必被打回来的算 error，同样 exit 1。厂商跟数据集对不上（填品牌简称算对）、数据类型少报多报、链接跟数据集登记的不一样、填的只是厂商门户页、同一行重复申报，这些只提醒不红 CI——数据集是照公开文档攒的、没逐个实测，链接可能更新了、可选功能可能真没开，你填的可能才是对的，看一眼再决定。纯文本清单没有栏，就只对名字。
+
 ## 上架海外的：privacy 隐私标签草稿
 
 国内商店那张表是五列。App Store 要填 App Privacy 隐私标签，Google Play 要填 Data safety，分类体系完全是另一套，手工把 device_id、location 翻过去又烦又漏。`privacy` 直接按两家的分类聚合检出的 SDK：
@@ -406,7 +408,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 353 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 367 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

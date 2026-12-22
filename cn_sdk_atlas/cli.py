@@ -47,7 +47,7 @@ from .crossplat import find_cross_files
 from .harmony import find_harmony_files
 from .ios import find_lockfiles, scan_any_detailed
 from .declared import (check_declared, check_to_json,
-                       check_to_markdown, read_declared)
+                       check_to_markdown, read_declared_rows)
 from .matrix import (build_matrix, check_expectations,
                      matrix_to_csv, matrix_to_json,
                      matrix_to_markdown)
@@ -177,7 +177,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_check = sub.add_parser(
         "check", help="compare detected SDKs against your "
-                      "declared list (申报对账：漏报 exit 1)")
+                      "declared list, field by field "
+                      "(申报对账：漏报/字段空缺 exit 1)")
     p_check.add_argument("apk", help="path to scan (same inputs "
                                      "as scan)")
     p_check.add_argument("declared", help="declared SDK list: "
@@ -427,13 +428,15 @@ def _check(args, sdks) -> int:
               f"{_esc(args.output)}", file=sys.stderr)
         return 2
     try:
-        declared = read_declared(declared_path)
+        rows = read_declared_rows(declared_path)
         result = scan_any_detailed(apk, sdks)
     except Exception as e:
         print(f"error: failed to check: {_esc(str(e))}",
               file=sys.stderr)
         return 2
-    check = check_declared(result.matches, declared, sdks)
+    check = check_declared(result.matches,
+                           [r.name for r in rows], sdks,
+                           rows=rows)
     check.warnings = list(result.warnings)
     out = check_to_json(check, allowed) if args.format == "json" \
         else check_to_markdown(check, apk.name, allowed)
@@ -450,7 +453,12 @@ def _check(args, sdks) -> int:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
     gated = [m for m in check.undeclared
              if m.sdk["id"] not in allowed]
-    if gated and not args.no_fail:
+    # 字段 error（厂商/用途/链接空着这种）交上去一样被
+    # 打回来，同样触发 exit 1；warn 只是提醒，不红 CI
+    field_errors = [i for i in check.field_issues
+                    if i.severity == "error"
+                    and i.sdk_id not in allowed]
+    if (gated or field_errors) and not args.no_fail:
         return 1
     return 0
 
