@@ -28,7 +28,7 @@ BOM（只管版本不带代码）、*-gradle-plugin。test/debug
 不算，解析前先把注释剥掉。本地 aar/jar（implementation
 files(...)、flatDir）清单里只有文件名，这里认不出来，
 得打开本体扫，见 archive.py；扫工程目录时两边会合并。
-iOS 手动拖的 xcframework 还是扫不到。
+iOS 手动拖的 xcframework 本体能扫，见 ipa.py。
 """
 
 import re

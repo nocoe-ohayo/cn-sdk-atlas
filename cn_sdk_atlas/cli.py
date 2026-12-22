@@ -10,7 +10,8 @@
     python -m cn_sdk_atlas scan gradle.lockfile     # Android 依赖也行
     python -m cn_sdk_atlas scan app/build.gradle    # build.gradle(.kts)/libs.versions.toml/pom.xml 都行
     python -m cn_sdk_atlas scan libs/jpush.aar      # 本地 aar/jar 本体也行
-    python -m cn_sdk_atlas scan my-app/             # 目录：清单+本地 aar/jar 合并扫
+    python -m cn_sdk_atlas scan app.ipa             # iOS 包也行，xcframework/framework 也行
+    python -m cn_sdk_atlas scan my-app/             # 目录：清单+本地库合并扫
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
@@ -35,6 +36,7 @@ from .detector import (
     to_json, to_markdown,
 )
 from .archive import find_archives
+from .ipa import find_ios_binaries, ios_binary_kind
 from .gradle import find_dep_files
 from .ios import find_lockfiles, scan_any_detailed
 from .sarif import to_sarif
@@ -86,9 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cn-sdk-atlas",
         description="Detect Chinese third-party SDKs inside an APK/AAB, "
-        "a dependency file (iOS lockfiles, Gradle/Maven) or a local "
-        ".aar/.jar. 检测 APK/AAB、依赖清单或本地 aar/jar 里集成的"
-        "国产第三方 SDK。",
+        "an IPA/xcframework, a dependency file (iOS lockfiles, "
+        "Gradle/Maven) or a local .aar/.jar. 检测 APK/AAB、IPA、"
+        "依赖清单或本地库里集成的国产第三方 SDK。",
     )
     parser.add_argument("--version", action="version",
                         version=f"cn-sdk-atlas {__version__}")
@@ -97,14 +99,15 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_scan = sub.add_parser(
-        "scan", help="scan an APK/AAB, dependency file "
+        "scan", help="scan an APK/AAB/IPA, dependency file "
                      "(Podfile.lock/Package.resolved/Cartfile.resolved, "
                      "gradle.lockfile/build.gradle/libs.versions.toml/"
-                     "pom.xml), local .aar/.jar, or a directory "
-                     "containing them")
-    p_scan.add_argument("apk", help="path to .apk/.aab, dependency file, "
-                                    ".aar/.jar, or directory with "
-                                    "dependency files / local archives")
+                     "pom.xml), local .aar/.jar/.xcframework/.framework, "
+                     "or a directory containing them")
+    p_scan.add_argument("apk", help="path to .apk/.aab/.ipa, dependency "
+                                    "file, .aar/.jar/.xcframework/"
+                                    ".framework, or directory with "
+                                    "dependency files / local libraries")
     p_scan.add_argument("--format",
                         choices=["markdown", "json", "declaration",
                                  "csv", "tsv", "sarif"],
@@ -124,9 +127,9 @@ def main(argv: list[str] | None = None) -> int:
     _add_allow_args(p_scan)
 
     p_diff = sub.add_parser(
-        "diff", help="compare two APK/AAB/archive versions: "
+        "diff", help="compare two APK/AAB/IPA/archive versions: "
                      "SDK/permission/domain changes "
-                     "(比两个版本多了什么 SDK、权限、写死域名)")
+                     "(比两个版本多了什么 SDK、权限、域名)")
     p_diff.add_argument("old", help="path to old .apk/.aab or dependency file/dir")
     p_diff.add_argument("new", help="path to new .apk/.aab or dependency file/dir")
     p_diff.add_argument("--format", choices=["markdown", "json"],
@@ -143,9 +146,10 @@ def main(argv: list[str] | None = None) -> int:
     p_sbom = sub.add_parser(
         "sbom", help="export detected SDKs as an SBOM "
                      "(CycloneDX 1.5 / SPDX 2.3 JSON; 导出 SBOM)")
-    p_sbom.add_argument("apk", help="path to .apk/.aab, dependency file, "
-                                    ".aar/.jar, or directory with "
-                                    "dependency files / local archives")
+    p_sbom.add_argument("apk", help="path to .apk/.aab/.ipa, dependency "
+                                    "file, .aar/.jar/.xcframework, or "
+                                    "directory with dependency files / "
+                                    "local libraries")
     p_sbom.add_argument("--format", choices=["cyclonedx", "spdx"],
                         default="cyclonedx")
     p_sbom.add_argument("-o", "--output",
@@ -232,8 +236,13 @@ def _input_files(path: Path) -> list[Path]:
     """输入是目录时，真正被读的是里面的清单文件，-o 保护
     名单得把它们展开，不然 -o 写回 Podfile.lock 没人拦。"""
     if path.is_dir():
+        if ios_binary_kind(path) in ("xcframework", "framework",
+                                     "app"):
+            # -o 写进 bundle 里等于把库改了，里面的文件都保护
+            inner = [f for f in path.rglob("*") if f.is_file()]
+            return [path] + inner[:5000]
         return [path] + find_lockfiles(path) + find_dep_files(path) \
-            + find_archives(path)
+            + find_archives(path) + find_ios_binaries(path)
     return [path]
 
 

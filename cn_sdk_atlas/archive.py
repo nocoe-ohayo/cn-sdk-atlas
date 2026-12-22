@@ -457,6 +457,7 @@ def merge_results(base: ScanResult, extra: ScanResult) -> ScanResult:
         key=lambda c: (-c["class_count"], c["prefix"]))[:20]
     base.permissions = sorted(set(base.permissions)
                               | set(extra.permissions))
+    base.domains = sorted(set(base.domains) | set(extra.domains))
     base.permissions_known = base.permissions_known \
         and extra.permissions_known
     base.warnings = warnings.finish()

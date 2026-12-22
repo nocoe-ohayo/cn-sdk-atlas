@@ -1,5 +1,6 @@
 """cn-sdk-atlas: an open fingerprint dataset of Chinese SDKs
-(Android APK/AAB + iOS/Android dependency files + local aar/jar)."""
+(Android APK/AAB + iOS/Android dependency files + local
+aar/jar + iOS ipa/xcframework/framework)."""
 
 from .detector import (
     DiffResult, Match, ScanResult, diff_apks, diff_to_json,
@@ -21,10 +22,14 @@ from .ios import (
     find_lockfiles, lockfile_kind, scan_any_detailed,
     scan_lockfile, scan_lockfile_detailed,
 )
+from .ipa import (
+    find_ios_binaries, ios_binary_kind, scan_ios_binary,
+    scan_ios_binary_detailed,
+)
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -34,6 +39,8 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "find_dep_files", "dep_file_kind",
            "scan_archive", "scan_archive_detailed",
            "find_archives", "archive_kind",
+           "scan_ios_binary", "scan_ios_binary_detailed",
+           "find_ios_binaries", "ios_binary_kind",
            "diff_apks", "diff_to_markdown",
            "diff_to_json", "to_markdown", "to_json",
            "to_declaration", "to_declaration_csv",

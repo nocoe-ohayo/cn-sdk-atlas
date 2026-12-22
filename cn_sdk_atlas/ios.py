@@ -8,7 +8,8 @@ SBOM 里也能正经写 version（apk 扫的还是没有，不编）。
 丑话一样说前面：锁文件证明「解析到了这个版本」，不证明它
 链进了上架的 target。测试 target、macOS target 的依赖也在
 里面；反过来手动拖进工程的 .xcframework、本地路径依赖，
-清单里根本没有。还有 mediation adapter 那种套娃（AnyThink
+清单里根本没有（xcframework 本体现在能单独扫、扫工程
+目录时也会合并，见 ipa.py）。还有 mediation adapter 那种套娃（AnyThink
 的 GDT adapter pod）这里只认 adapter 自己的名字，被它带进来
 的广告 SDK 不会因为 adapter 在就报出来，别指望。
 
@@ -389,9 +390,10 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
     """scan 的统一入口：目录就合并扫里面的依赖清单（iOS 的
     Podfile.lock 那套 + Android 的 gradle.lockfile /
     build.gradle / libs.versions.toml / pom.xml）再加上
-    本地 .aar/.jar 本体（libs/ 里躺着的那批，清单里只有
-    文件名认不出，打开看才知道），跨端工程一次扫完；
-    清单文件扫清单，aar/jar 扫本体，其余按 APK/AAB 扫。"""
+    本地本体（Android 的 .aar/.jar、iOS 手动拖的
+    .xcframework/.framework，清单里只有文件名/根本不在
+    清单里，打开看才知道），跨端工程一次扫完；
+    清单文件扫清单，本地库/ipa 扫本体，其余按 APK/AAB 扫。"""
     from .archive import (MAX_ARCHIVES_IN_DIR, archive_kind,
                           find_archives, merge_results,
                           scan_archive_detailed)
@@ -404,18 +406,29 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
     from .gradle import _PARSERS as _DEP_PARSERS
     from .gradle import _sniff_kind as _dep_sniff
     from .gradle import MAX_DEP_FILES_IN_DIR
+    from .ipa import (MAX_IOS_BUNDLES_IN_DIR, find_ios_binaries,
+                      ios_binary_kind, scan_ios_binary_detailed)
+    from .ipa import _sniff_kind as _iosbin_sniff
     p = Path(path)
+    if p.is_dir() and (ios_binary_kind(p) in
+                       ("xcframework", "framework", "app")
+                       or _iosbin_sniff(p)):
+        # 直接扫一个 bundle 目录，别把它当工程目录去里面
+        # 找锁文件（里面没有，只会报错）
+        return scan_ios_binary_detailed(p, sdks)
     if p.is_dir():
         ios_files = find_lockfiles(p)
         dep_files = find_dep_files(p)
         archives = find_archives(p)
-        if not ios_files and not dep_files and not archives:
+        ios_bundles = find_ios_binaries(p)
+        if not ios_files and not dep_files and not archives \
+                and not ios_bundles:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
                 "Cartfile.resolved / gradle.lockfile / "
                 "build.gradle / libs.versions.toml / pom.xml / "
-                "local .aar/.jar)")
+                "local .aar/.jar/.xcframework/.framework)")
         result = None
         if ios_files or dep_files:
             col = _Collector(sdks)
@@ -452,39 +465,46 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 result = dep_col.result()
             else:
                 result = col.result()
-        if archives:
-            if len(archives) > MAX_ARCHIVES_IN_DIR:
-                warn = (f"目录里找到 {len(archives)} 个本地 aar/jar，"
-                        f"只扫前 {MAX_ARCHIVES_IN_DIR} 个，"
-                        "结果可能不完整。")
-                archives = archives[:MAX_ARCHIVES_IN_DIR]
-            else:
-                warn = None
-            for f in archives:
-                try:
-                    arc = scan_archive_detailed(f, sdks)
-                except Exception as e:
-                    # 一个坏 aar 不该让整目录扫描全军覆没，
-                    # 但也不能一声不吭装扫过了
-                    arc = ScanResult(
-                        matches=[],
-                        warnings=[f"{f.name} 扫不了已跳过：{e}"],
-                        permissions_known=False, kind="archive")
-                # 证据里带上文件名，目录里好几个 aar 时
-                # 知道哪个 SDK 是从哪个文件里扫出来的
-                for m in arc.matches:
-                    m.evidence = [f"{ev} ({f.name})"
-                                  if not ev.startswith("meta-shared:")
-                                  else ev for ev in m.evidence]
-                result = arc if result is None \
-                    else merge_results(result, arc)
-            if warn:
-                result.warnings.append(warn)
+        # 本地本体（aar/jar + xcframework/framework）跟清单
+        # 合并扫，口径一样：一个坏的不连累整目录、证据带
+        # 文件名、版本对不上留空警告
+        local = [(f, scan_archive_detailed, "archive")
+                 for f in archives[:MAX_ARCHIVES_IN_DIR]] + \
+            [(f, scan_ios_binary_detailed, "iosbin")
+             for f in ios_bundles[:MAX_IOS_BUNDLES_IN_DIR]]
+        warns = []
+        if len(archives) > MAX_ARCHIVES_IN_DIR:
+            warns.append(
+                f"目录里找到 {len(archives)} 个本地 aar/jar，"
+                f"只扫前 {MAX_ARCHIVES_IN_DIR} 个，结果可能不完整。")
+        if len(ios_bundles) > MAX_IOS_BUNDLES_IN_DIR:
+            warns.append(
+                f"目录里找到 {len(ios_bundles)} 个本地 "
+                f"xcframework/framework，只扫前 "
+                f"{MAX_IOS_BUNDLES_IN_DIR} 个，结果可能不完整。")
+        for f, scanner, kind in local:
+            try:
+                arc = scanner(f, sdks)
+            except Exception as e:
+                arc = ScanResult(
+                    matches=[],
+                    warnings=[f"{f.name} 扫不了已跳过：{e}"],
+                    permissions_known=False, kind=kind)
+            for m in arc.matches:
+                m.evidence = [f"{ev} ({f.name})"
+                              if not ev.startswith("meta-shared:")
+                              else ev for ev in m.evidence]
+            result = arc if result is None \
+                else merge_results(result, arc)
+        if warns and result is not None:
+            result.warnings.extend(warns)
         return result
     if lockfile_kind(p) or _sniff_kind(p):
         return scan_lockfile_detailed(p, sdks)
     if dep_file_kind(p) or _dep_sniff(p):
         return scan_dep_file_detailed(p, sdks)
+    if ios_binary_kind(p) or _iosbin_sniff(p):
+        return scan_ios_binary_detailed(p, sdks)
     if archive_kind(p) or _archive_sniff(p):
         return scan_archive_detailed(p, sdks)
     return scan_apk_detailed(p, sdks, collect_domains=collect_domains)

@@ -3,7 +3,10 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
-0.10.0 新加的在主 README 里：本地 `.aar`/`.jar` 本体扫描，
+0.11.0 新加的在主 README 里：iOS 本体扫描，`.ipa` 和手动
+拖的 `.xcframework`/`.framework` 打开认 embedded framework、
+验 Mach-O、读隐私清单追踪域名，diff 两个 ipa 还比用途串。
+0.10.0 的本地 `.aar`/`.jar` 本体扫描，
 厂商官网下载丢进 `libs/` 的那种打开看类包名/manifest/.so/
 坐标，扫工程目录时跟依赖清单合并。0.9.0 的
 `gradle.lockfile` / `build.gradle(.kts)` /

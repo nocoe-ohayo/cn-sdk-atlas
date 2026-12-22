@@ -186,6 +186,12 @@ class Match:
         # 只给 medium，申报前自己剔。
         if kinds & {"pod", "spm", "carthage", "gradle", "maven"}:
             return "high"
+        # iOS 本体：embedded framework 里真有 Mach-O 二进制、
+        # 或 bundle id 就是厂商命名空间，跟包名命中一个硬度。
+        # *-shared 是 UMCommon 那种共用基础库，*-name 是只有
+        # 名字没真二进制，都只给 medium（下面计数也排除）
+        if kinds & {"framework", "bundle-id", "static-lib", "dylib"}:
+            return "high"
         # package-ref 单独出现只是 medium（引用了≠装了），
         # 和 .so/meta 凑双证据时走下面的 >=2 -> high
         if kinds == {"so", "meta"}:
@@ -196,7 +202,10 @@ class Match:
                 return "medium"
         if len(kinds - {"meta-shared", "pod-shared",
                         "gradle-shared", "maven-shared",
-                        "gradle-test", "maven-test"}) >= 2:
+                        "gradle-test", "maven-test",
+                        "framework-shared", "static-lib-shared",
+                        "dylib-shared", "framework-name",
+                        "static-lib-name", "dylib-name"}) >= 2:
             return "high"
         return "medium"
 
@@ -220,6 +229,9 @@ class Match:
                 return "high（iOS 依赖清单命中）"
             if kinds & {"gradle", "maven"}:
                 return "high（Gradle/Maven 依赖清单命中）"
+            if kinds & {"framework", "bundle-id", "static-lib",
+                        "dylib"}:
+                return "high（iOS embedded framework 命中）"
             if kinds & {"package-ref", "manifest-class-ref"}:
                 return "high（引用/组件类名 + .so/meta-key 双证据）"
             return "high（.so+meta-key 双证据）"
@@ -237,6 +249,12 @@ class Match:
             return "medium（仅共用基础库命中，请人工确认接的是哪个）"
         if kinds & {"gradle-test", "maven-test"}:
             return "medium（仅 test/debug 配置里声明，不进上架包，申报前请剔除）"
+        if kinds & {"framework-shared", "static-lib-shared",
+                    "dylib-shared"}:
+            return "medium（仅 iOS 共用基础库命中，请人工确认接的是哪个）"
+        if kinds & {"framework-name", "static-lib-name",
+                    "dylib-name"}:
+            return "medium（仅 framework 名字命中、未见真二进制，请人工确认）"
         return "medium（仅 .so/meta-key 命中，请人工确认）"
 
 
@@ -257,9 +275,10 @@ class ScanResult:
     # 这里看不见，它不是抓包。
     domains: list[str] = field(default_factory=list)
     # 扫的是啥："apk"（含 aab/套娃）、"lockfile"（依赖清单，
-    # 含扫目录合并多份清单）还是 "archive"（本地 aar/jar
-    # 本体）。输出措辞和 diff 的权限口径靠它分，清单里没有
-    # 权限信息不等于没申请权限。
+    # 含扫目录合并多份清单）、"archive"（本地 aar/jar 本体）
+    # 还是 "iosbin"（ipa/app/xcframework/framework 本体）。
+    # 输出措辞和 diff 的权限口径靠它分，清单里没有权限信息
+    # 不等于没申请权限。
     kind: str = "apk"
 
 
@@ -1939,12 +1958,18 @@ def to_markdown(matches: list[Match], apk_name: str = "",
             lines.append(
                 "> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
                 "手动拖进工程的本地库（.xcframework/.aar/.jar）、本地路径依赖"
-                "都不在清单里，申报前请结合工程核对。")
+                "都不在清单里（扫工程目录会合并本体，单扫清单不会），"
+                "申报前请结合工程核对。")
         elif source_kind == "archive":
             lines.append(
                 "> 注意：这个 aar/jar 里没匹配到已知 SDK 指纹，不等于它"
                 "干净——类名混淆/relocate 过、或 SDK 藏在 assets 动态"
                 "加载的载荷里，都会漏报，申报前请结合厂商文档核对。")
+        elif source_kind == "iosbin":
+            lines.append(
+                "> 注意：embedded framework 里没匹配到已知 SDK，不等于"
+                "没接——静态链接进主二进制的 SDK 这里看不见，申报前请"
+                "结合锁文件和工程核对。")
         else:
             lines.append(
                 "> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
@@ -1989,6 +2014,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 这是扫 aar/jar 本体的结果：它证明这个库文件里有这些 "
                 "SDK，不证明你的 app 真的引用了它、或引用的是这一份，"
                 "申报前确认它真在出货的包里。")
+        if source_kind == "iosbin":
+            lines.append(
+                "> 这是扫 iOS 本体的结果：embedded framework 在包里"
+                "基本就是真链进去了；但静态链接进主二进制的 SDK "
+                "这里看不见，没报出来的不等于没接。")
         if any(m.sdk["id"] in allowed for m in matches):
             lines.append(
                 "> allowlisted 的 SDK 只是不触发 --fail-on，照样在包里、"
@@ -2181,11 +2211,16 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         if lockfile:
             lines.append("> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
                          "手动拖进工程的本地库（.xcframework/.aar/.jar）、本地路径依赖"
-                         "都不在清单里，申报前请结合工程核对。")
+                         "都不在清单里（扫工程目录会合并本体，单扫清单不会），"
+                         "申报前请结合工程核对。")
         elif source_kind == "archive":
             lines.append("> 注意：这个 aar/jar 里没匹配到已知 SDK 指纹，不等于它"
                          "干净——类名混淆/relocate 过都会漏报，申报前请结合"
                          "厂商文档核对。")
+        elif source_kind == "iosbin":
+            lines.append("> 注意：embedded framework 里没匹配到已知 SDK，"
+                         "不等于没接——静态链接进主二进制的 SDK 这里"
+                         "看不见，申报前请结合锁文件和工程核对。")
         else:
             lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
                          "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
@@ -2215,6 +2250,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
             lines.append("> medium 行只有共用基础库证据（如 UMCommon、友盟 common），"
                          "或只在 test/debug 配置里声明，分不清/不进上架包，"
                          "申报前请结合工程确认。")
+        elif source_kind == "iosbin":
+            lines.append("> medium 行只有共用基础库或 framework 名字证据，"
+                         "分不清接的是哪个/没见真二进制，申报前请结合"
+                         "工程确认。")
         else:
             lines.append("> medium 行未见包名实锤（仅 .so/meta-key/dex 类型引用），"
                          "申报前请结合项目依赖确认确实集成了该 SDK。")
@@ -2226,6 +2265,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         lines.append("> 本表来自扫 aar/jar 本体：它证明库文件里有这些 SDK，"
                      "不证明 app 真的引用了这一份，申报前确认它真在"
                      "出货的包里。")
+    if source_kind == "iosbin" and confirmed:
+        lines.append("> 本表来自扫 iOS 本体（ipa/xcframework/framework）："
+                     "静态链接进主二进制的 SDK 看不见，锁文件里有、"
+                     "这里没报的别漏申报。")
     if any(m.sdk.get("privacy_url") and m.sdk.get("privacy_url_scope", "portal") != "sdk"
            for m in confirmed):
         lines.append("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
@@ -2275,6 +2318,21 @@ SENSITIVE_PERMISSIONS = {
     "android.permission.SYSTEM_ALERT_WINDOW",
     "android.permission.QUERY_ALL_PACKAGES",
     "android.permission.GET_INSTALLED_APPS",
+    # iOS 那边 Info.plist 的用途串，diff ipa 时同样标敏感：
+    # ATT 的 NSUserTrackingUsageDescription 多出来和定位
+    # 多出来一个性质，都是申报要跟着改的
+    "NSUserTrackingUsageDescription",
+    "NSLocationWhenInUseUsageDescription",
+    "NSLocationAlwaysAndWhenInUseUsageDescription",
+    "NSLocationAlwaysUsageDescription",
+    "NSCameraUsageDescription",
+    "NSMicrophoneUsageDescription",
+    "NSContactsUsageDescription",
+    "NSPhotoLibraryUsageDescription",
+    "NSHealthShareUsageDescription",
+    "NSHealthUpdateUsageDescription",
+    "NSFaceIDUsageDescription",
+    "NSSpeechRecognitionUsageDescription",
 }
 
 
@@ -2313,9 +2371,11 @@ class DiffResult:
 def diff_apks(old_path: str | Path, new_path: str | Path,
               sdks: list[dict]) -> DiffResult:
     """扫两边对出 SDK/权限/域名差别。APK/AAB 可以混着比，
-    依赖清单（Podfile.lock 那类，含目录）和本地 aar/jar
-    也能比——清单没有权限/域名信息，那两块自动标不可信，
-    不装作没变化；aar 对 aar 的权限能比（manifest 都在）。"""
+    依赖清单（Podfile.lock 那类，含目录）、本地 aar/jar、
+    ipa/xcframework 也能比——清单没有权限/域名信息，那两块
+    自动标不可信，不装作没变化；aar 对 aar 的权限能比
+    （manifest 都在），ipa 对 ipa 比 Info.plist 用途串，
+    追踪域名来自 PrivacyInfo.xcprivacy。"""
     # ios.py 顶层 import 本模块，这里延迟 import 躲循环
     from .ios import scan_any_detailed
     old = scan_any_detailed(old_path, sdks, collect_domains=True)
@@ -2328,6 +2388,15 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
                 for t in m.sdk.get("data_types", [])}
 
     old_unknown = {c["prefix"] for c in old.unknown_prefixes}
+    # 权限能比的前提：同类输入，且真有权限信息。apk/archive
+    # 沿用旧口径（manifest 解析一半也列出来并警告）；iosbin
+    # 里 xcframework 本体没有用途串，两边都解析到 app
+    # Info.plist 才比，不然拿 ipa 对 xcframework 会把整串
+    # 用途报成「新增权限」
+    perm_ok = old.kind == new.kind and (
+        old.kind in ("apk", "archive")
+        or (old.kind == "iosbin" and old.permissions_known
+            and new.permissions_known))
     return DiffResult(
         old_name=Path(old_path).name,
         new_name=Path(new_path).name,
@@ -2344,15 +2413,12 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
                      and old_by_id[i].version != new_by_id[i].version)],
         permissions_added=sorted(set(new.permissions)
                                  - set(old.permissions))
-        if old.kind == new.kind
-        and old.kind in ("apk", "archive") else [],
+        if perm_ok else [],
         permissions_removed=sorted(set(old.permissions)
                                    - set(new.permissions))
-        if old.kind == new.kind
-        and old.kind in ("apk", "archive") else [],
-        permissions_known=old.permissions_known and new.permissions_known
-        and old.kind == new.kind
-        and old.kind in ("apk", "archive"),
+        if perm_ok else [],
+        permissions_known=perm_ok and old.permissions_known
+        and new.permissions_known,
         domains_added=sorted(set(new.domains) - set(old.domains)),
         domains_removed=sorted(set(old.domains) - set(new.domains)),
         new_data_types=sorted(confirmed_types(new)
@@ -2399,7 +2465,7 @@ def diff_to_markdown(diff: DiffResult) -> str:
              ""]
     if not diff.has_changes:
         lines += [
-            "两个包扫出来没区别。SDK、权限、dex 里写死的域名都一样。",
+            "两个包扫出来没区别。SDK、权限、域名都一样。",
             "",
             "> 别高兴太早：混淆/加固/动态加载的 SDK、动态下发的域名，"
             "这工具看不见。「没变化」是「没扫出变化」。",
@@ -2418,9 +2484,9 @@ def diff_to_markdown(diff: DiffResult) -> str:
         if diff.permissions_removed:
             bits.append(f"少了 {len(diff.permissions_removed)} 个权限")
         if diff.domains_added:
-            bits.append(f"多了 {len(diff.domains_added)} 个写死域名")
+            bits.append(f"多了 {len(diff.domains_added)} 个域名")
         if diff.domains_removed:
-            bits.append(f"少了 {len(diff.domains_removed)} 个写死域名")
+            bits.append(f"少了 {len(diff.domains_removed)} 个域名")
         lines += ["新版" + "、".join(bits) + "。", ""]
         if diff.added:
             lines += [f"### 新增 SDK（{len(diff.added)}）", ""]
@@ -2468,9 +2534,10 @@ def diff_to_markdown(diff: DiffResult) -> str:
         lines += ["> ⚠️ 权限清单不完整（Manifest 没解析出来，或比的是 "
                   "依赖清单、根本没有权限信息），权限 diff "
                   "可能漏报，别当结论。", ""]
-    lines += ["> 域名是 dex 字符串里写死的 URL 域名，不是抓包结果；"
-              "动态下发、拼接、加密的域名看不见。SDK 是指纹匹配，"
-              "申报前人工核对。", ""]
+    lines += ["> 域名来自 dex 字符串里写死的 URL（Android）或 "
+              "PrivacyInfo.xcprivacy 声明的追踪域名（iOS），不是"
+              "抓包结果；动态下发、拼接、加密的域名看不见。SDK 是"
+              "指纹匹配，申报前人工核对。", ""]
     for w in diff.warnings:
         lines.append(f"> ⚠️ {_esc(w)}")
     lines.append("")

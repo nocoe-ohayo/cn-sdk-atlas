@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -31,7 +31,9 @@ cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.resolved 也行
 cn-sdk-atlas scan gradle.lockfile  # Android 依赖，build.gradle/libs.versions.toml/pom.xml 也行
 cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内容认
-cn-sdk-atlas scan my-app/        # 丢目录，清单和 libs 里的 aar/jar 合并扫，跨端工程一次扫完
+cn-sdk-atlas scan app.ipa        # iOS 包，embedded framework 逐个认
+cn-sdk-atlas scan Vendor/Bugly.xcframework  # 手动拖的库本体也行
+cn-sdk-atlas scan my-app/        # 丢目录，清单和本地库合并扫，跨端工程一次扫完
 cn-sdk-atlas --version
 ```
 
@@ -146,7 +148,7 @@ cn-sdk-atlas sbom app.apk -o sbom.json           # 写文件
 
 每个检出的 SDK 是一个 component / package：名称、厂商、purl（`pkg:generic/cn-sdk-atlas/<id>` 这种自家标识，不冒充 Maven 坐标）、置信度和证据（CycloneDX 放 properties，SPDX 放 annotations）。low 候选也进，但标着 low。数据集里没有的未知包前缀不进 components，连是谁都不知道，造一个出来是撒谎，只记在 metadata 里。没检出就输出合法的空 SBOM，exit 0，不报错，CI 里存档不用特判。
 
-版本字段看来源。apk 指纹扫不出确切版本，就不写，编一个进去下游拿假版本对 CVE，比没有更糟。依赖清单扫的带真版本（锁文件里解析到的、build.gradle 里声明的），aar/jar 本体里 `pom.properties` 坐标和 `MANIFEST.MF` 写明的版本也算，SBOM 里就正经写上。Dependency-Track 那类工具吃这份 SBOM 没问题，但它本质还是指纹匹配的结果，不是构建系统给的依赖清单，别当实锤用。当库用就是 `to_cyclonedx(matches, "app.apk")` / `to_spdx(...)`。
+版本字段看来源。apk 指纹扫不出确切版本，就不写，编一个进去下游拿假版本对 CVE，比没有更糟。依赖清单扫的带真版本（锁文件里解析到的、build.gradle 里声明的），aar/jar 本体里 `pom.properties` 坐标和 `MANIFEST.MF` 写明的版本、framework 的 Info.plist 里 `CFBundleShortVersionString` 也算，SBOM 里就正经写上。Dependency-Track 那类工具吃这份 SBOM 没问题，但它本质还是指纹匹配的结果，不是构建系统给的依赖清单，别当实锤用。当库用就是 `to_cyclonedx(matches, "app.apk")` / `to_spdx(...)`。
 
 ## 喂给 code scanning：sarif
 
@@ -175,7 +177,7 @@ cn-sdk-atlas diff old/Podfile.lock new/Podfile.lock   # 清单也能 diff，版�
 
 输出跟 apk 扫的长得一样，证据换成 `pod:Ads-Global@6.2.0.6 (direct)` 这种，带确切版本，`(direct)` 是 Podfile 里直接写的、没标的是被别人带进来的传递依赖。置信度 high——锁文件是构建系统解析出来的，构建图里真有它。63 个 SDK 里 50 个有 iOS 别名（pod 名 / SPM identity / 仓库名，手攒的，在 `cn_sdk_atlas/ios.py` 里），剩下的要么没 iOS 版（厂商推送、加固那批），要么我没把握它 pod 叫啥，宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
 
-丑话三句。第一，清单证明解析到了这个版本，不证明它链进了上架的 target，测试 target、macOS target 的依赖也在里面，申报前确认它真在出货的包里。第二，手动拖进工程的 `.xcframework`、本地路径依赖，清单里没有，扫不到。第三，mediation adapter 是套娃，`AnyThinkSDK` 在只能报 TopOn，它带进来的 GDT adapter 里那份优量汇不会跟着报出来。还有 `UMCommon` 这种共用基础库，接推送也会带进来，单独出现只报 medium 候选，不实锤友盟统计；`JCore`、`AMapFoundation` 这种分不清接的是哪个的，干脆不映射。普通开源库（Alamofire 那种）不进未知候选，不然全是噪音。清单坏了、或者根本不是清单，直接报错 exit 2，不静默给你一份空结果。
+丑话三句。第一，清单证明解析到了这个版本，不证明它链进了上架的 target，测试 target、macOS target 的依赖也在里面，申报前确认它真在出货的包里。第二，手动拖进工程的 `.xcframework`、本地路径依赖，清单里没有，单扫清单扫不到——本体能扫，见下面 iOS 本体一节，扫工程目录时会自动合并。第三，mediation adapter 是套娃，`AnyThinkSDK` 在只能报 TopOn，它带进来的 GDT adapter 里那份优量汇不会跟着报出来。还有 `UMCommon` 这种共用基础库，接推送也会带进来，单独出现只报 medium 候选，不实锤友盟统计；`JCore`、`AMapFoundation` 这种分不清接的是哪个的，干脆不映射。普通开源库（Alamofire 那种）不进未知候选，不然全是噪音。清单坏了、或者根本不是清单，直接报错 exit 2，不静默给你一份空结果。
 
 当库用是 `scan_lockfile("Podfile.lock", load_dataset())`，或者 `scan_any_detailed(path, sdks)` 不管丢的是 apk、清单还是目录都行。
 
@@ -196,7 +198,7 @@ cn-sdk-atlas diff old/gradle.lockfile new/gradle.lockfile  # 版本升了也报
 
 证据长这样：`gradle:cn.jiguang.sdk:jpush@5.2.0`，带版本，申报表/SARIF/SBOM/allow 全走同一套。坐标怎么认 SDK 两条路。一条是手攒的精确坐标表，50 个坐标、22 个 SDK，照各家公开接入文档写的（友盟 `com.umeng.umsdk:push`、穿山甲 `com.pangle.cn:ads-sdk-pro`、高德合包 `3dmap-location-search` 一个坐标报地图+定位两个，这种坐标和包名对不上的只能靠它，在 `cn_sdk_atlas/gradle.py` 里）。另一条是 groupId 本身就是 SDK 的包名前缀、或在它底下，`com.tencent.bugly:crashreport`、`com.huawei.hms:push` 这种，厂商自己的命名空间，不用另攒。没把握的坐标宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
 
-丑话照样说。第一，`build.gradle` 和 catalog、pom 是声明不是解析结果，版本可能被冲突解决、`resolutionStrategy` 改掉，证据里写的是声明的那个；要确切版本扫 `gradle.lockfile`，动态版本（`+`、`latest.release`、区间）它会明说没确切版本号，不编。第二，构建期用的不算集成：`buildscript` 的 classpath、kapt/ksp、compileOnly（不打包）、BOM、gradle 插件，全跳过，注释掉的依赖也不算。`testImplementation`/`debugImplementation` 里声明的照样报，但只给 medium 并标着 test/debug——它不进上架包，申报时剔掉，藏起来反而容易漏看。第三，本地 aar/jar（`implementation files('libs/xxx.aar')`、flatDir）清单里只有文件名，光扫清单认不出来——但本体能扫，下一节。扫整个工程目录时 `libs/` 里的 aar/jar 会自动跟清单合并。iOS 手动拖的 xcframework 还是扫不到。还有共用基础库：`JCore`、个推 `gtc`、友盟 `asms`/`utdid` 分不清接的是哪个，不映射；友盟 `common` 本身带统计，单独出现只报 medium 候选，跟 iOS 的 `UMCommon` 一个待遇。mediation adapter（`mediation-gdt-adapter` 那种）只是适配层，没配对应 SDK 不算装了，不报。`libs.xxx` 这种 catalog 引用单扫一个 `build.gradle` 解析不出来，它会警告；扫整个工程目录，catalog 会一起带上。清单坏了直接报错 exit 2，不静默给你空结果。
+丑话照样说。第一，`build.gradle` 和 catalog、pom 是声明不是解析结果，版本可能被冲突解决、`resolutionStrategy` 改掉，证据里写的是声明的那个；要确切版本扫 `gradle.lockfile`，动态版本（`+`、`latest.release`、区间）它会明说没确切版本号，不编。第二，构建期用的不算集成：`buildscript` 的 classpath、kapt/ksp、compileOnly（不打包）、BOM、gradle 插件，全跳过，注释掉的依赖也不算。`testImplementation`/`debugImplementation` 里声明的照样报，但只给 medium 并标着 test/debug——它不进上架包，申报时剔掉，藏起来反而容易漏看。第三，本地 aar/jar（`implementation files('libs/xxx.aar')`、flatDir）清单里只有文件名，光扫清单认不出来——但本体能扫，下一节。扫整个工程目录时 `libs/` 里的 aar/jar 会自动跟清单合并。iOS 手动拖的 xcframework 本体能扫，下一节之后那节。还有共用基础库：`JCore`、个推 `gtc`、友盟 `asms`/`utdid` 分不清接的是哪个，不映射；友盟 `common` 本身带统计，单独出现只报 medium 候选，跟 iOS 的 `UMCommon` 一个待遇。mediation adapter（`mediation-gdt-adapter` 那种）只是适配层，没配对应 SDK 不算装了，不报。`libs.xxx` 这种 catalog 引用单扫一个 `build.gradle` 解析不出来，它会警告；扫整个工程目录，catalog 会一起带上。清单坏了直接报错 exit 2，不静默给你空结果。
 
 当库用是 `scan_dep_file("gradle.lockfile", load_dataset())`。
 
@@ -232,6 +234,41 @@ Detected 3 SDK(s). / 共检测到 3 个 SDK。
 丑话。第一，扫本体证明这个库文件里有这些 SDK，不证明你的 app 真引用了它、或引用的是这一份——`libs/` 里躺着没人用的旧 aar 一样会被报，申报前确认它真在出货的包里。第二，类名混淆/relocate 过的 jar，包名指纹整片瞎，只剩坐标和 .so 能救，工具会警告短类名占比，不装没事。第三，assets 里藏的插件 jar/dex/.so 不钻，警告了事，动态加载的就藏那儿。`build/` 里的是构建产物，扫目录时跳过，不然同一份 SDK 报两遍。浏览器版只扫 apk/aab，这个是 CLI 的。
 
 当库用是 `scan_archive("libs/jpush.aar", load_dataset())`。
+
+## iOS 本体：ipa 和手动拖的 xcframework
+
+锁文件那节的丑话第二句：手动拖进工程的 `.xcframework` 不在任何清单里。厂商官网下载 SDK、解压、拖进 Xcode，这条路 iOS 这边申报时最容易漏，跟 Android 的 `libs/` 一个性质。所以本体直接打开扫，打好的包也一样：
+
+```bash
+cn-sdk-atlas scan app.ipa                          # 打好的包，embedded framework 逐个认
+cn-sdk-atlas scan Vendor/Bugly.xcframework         # 手动拖的库，slice 合并
+cn-sdk-atlas scan Frameworks/GTSDK.framework       # 单个 framework 也行
+cn-sdk-atlas scan my-app/                          # 工程目录：锁文件 + 手动拖的库合并扫
+cn-sdk-atlas scan app.ipa --format declaration     # 申报表照样出
+cn-sdk-atlas diff old.ipa new.ipa --fail-on-change # 新版多了哪个 SDK/用途串/追踪域名
+cn-sdk-atlas sbom app.ipa                          # SBOM 里带 framework 的版本号
+```
+
+认法不新编表。framework 名字照 iOS 清单那张别名表认（`Bugly`、`UMCommon`、`GTSDK` 那批），但光有目录名不算，要验里面那个可执行文件是不是真 Mach-O，空目录改个名叫 `Bugly.framework` 只能给 medium 并警告，跟假 `.so` 一个口径。目录改过名时看 Info.plist 的 `CFBundleExecutable`，bundle id 是厂商命名空间的（`com.tencent.bugly` 那种）也算实锤。`UMCommon` 这种共用基础库还是 medium，分不清接的是统计还是推送。版本读 framework Info.plist 的 `CFBundleShortVersionString`，有就带进证据和 SBOM——有些厂商那儿写的是占位 `1.0`，那是它 plist 里写的，申报前瞄一眼。单独的 `.a` 静态库、`.dylib` 也能扫，验 ar/Mach-O 头，名字对别名表。
+
+真输出节选，拿一个塞了 Bugly 和 UMCommon 的测试 ipa 跑的：
+
+```markdown
+## SDK scan: app.ipa
+
+Detected 2 SDK(s). / 共检测到 2 个 SDK。
+
+| SDK | Vendor / 厂商 | Category / 类别 | Confidence | Evidence / 证据 | Data types / 数据类型 |
+|---|---|---|---|---|---|
+| 友盟统计 (Umeng Analytics) | 友盟同欣（北京）科技有限公司（友盟+） | analytics | medium | framework-shared:UMCommon | device_id, app_usage, network |
+| Bugly 崩溃 (Tencent Bugly) | 深圳市腾讯计算机系统有限公司（腾讯） | crash | high | framework:Bugly@2.5.9 (PrivacyInfo.xcprivacy) | device_id, crash_log, device_model |
+```
+
+diff 两个 ipa 时多比两样。主 app（和 appex/Watch app）Info.plist 里那堆 `NS*UsageDescription` 就是 iOS 版权限声明，新版偷偷多了个 `NSUserTrackingUsageDescription`（ATT）或定位用途串，会标敏感权限报出来。framework 带的 `PrivacyInfo.xcprivacy` 里声明的 `NSPrivacyTrackingDomains` 收进域名 diff，新版多声明了哪个追踪域名能看出来。Info.plist 里有 `SKAdNetworkItems` 也会提醒一句：接了广告 SDK 的旁证，但对不上具体哪家，不单独报。`NSAllowsArbitraryLoads=true` 同样警告。
+
+丑话。第一，静态链接进主二进制的 SDK 这里看不见——没有 framework 目录，名字只剩二进制符号字符串，拿那个当指纹误报太多，不做。ipa 扫出来没有，不等于没接，锁文件还得对；反过来锁文件里有、ipa 里没报的，可能是静态链接，也可能是没链进上架 target，自己确认。第二，没匹配上的 embedded framework 会列出来警告，可能是你的自有代码、开源库，也可能是数据集没收录的 SDK，申报前自己认一遍，别当没看见。第三，`Pods/`、`.build/`、DerivedData 里的是 CocoaPods/SPM 生成物，扫工程目录时跳过，锁文件那边已经报了，不然同一份 SDK 报两遍。浏览器版只扫 apk/aab，这个是 CLI 的。
+
+当库用是 `scan_ios_binary("app.ipa", load_dataset())`，xcframework/framework/app 路径都行。
 
 ## 先把丑话说前面
 
@@ -290,7 +327,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 274 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 299 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
