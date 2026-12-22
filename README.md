@@ -113,6 +113,8 @@ python3 -m cn_sdk_atlas scan app.apk --format declaration
 python3 -m cn_sdk_atlas scan app.aab --format declaration   # aab 一样
 python3 -m cn_sdk_atlas scan app.apk --format csv -o 申报.csv  # 同一张表，粘 Excel 用
 python3 -m cn_sdk_atlas scan app.apk --format tsv           # 或者 tsv 直接粘，和浏览器版逐字一致
+python3 -m cn_sdk_atlas scan app.apk --format docx -o 申报.docx  # 交材料用的 Word 版，横向 A4 表头跨页重复
+python3 -m cn_sdk_atlas scan app.apk --format html -o 申报.html  # 单文件 html，浏览器打印就是 PDF
 python3 -m cn_sdk_atlas scan app.apk --format json          # 给程序吃的
 python3 -m cn_sdk_atlas scan app.apk -o report.md           # 写文件，不会覆盖 apk 和数据集本身
 python3 -m cn_sdk_atlas scan app.apk --fail-on medium       # CI 用，medium 以上直接 exit 1
@@ -123,6 +125,8 @@ python3 -m cn_sdk_atlas list --category ads --data-type location  # 按类别/�
 ```
 
 csv/tsv 就是申报表那六栏。低置信候选空一行隔离在后面，重复一遍表头。确认完哪行是真的，整行剪上去。格子以 `= + - @` 开头的会加单引号掐掉，不然粘进 Excel 被当公式算，厂商名里塞个 `=2+2` 就能坑你。
+
+docx/html 是交材料那一档：商店和工信部经常要 Word 文档或者 PDF。docx 手写 zip+XML 不引依赖，Word/WPS/LibreOffice 都能开（LibreOffice 实测能开能转 PDF)，横向 A4、表头跨页重复；html 单文件内联样式，浏览器打开打印就是 PDF。口径跟 Markdown 版一模一样，低置信候选单独一节、表尾丑话一条不少，不会因为格式正式就把警告藏起来。`check --fix 申报.docx` 修好的表也能直接出 docx/html。
 
 CI 里还有个烦人的事。已知 SDK 天天让 `--fail-on` 红，红久了就没人看了。放行它：
 

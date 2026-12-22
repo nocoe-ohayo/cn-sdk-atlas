@@ -5,6 +5,7 @@
     python -m cn_sdk_atlas scan app.aab          # AAB 也行，靠内容认
     python -m cn_sdk_atlas scan app.apk --format json
     python -m cn_sdk_atlas scan app.apk --format csv    # 申报表粘 Excel
+    python -m cn_sdk_atlas scan app.apk --format docx -o 申报.docx  # 交材料用的 Word 版，html 版打印成 PDF
     python -m cn_sdk_atlas scan app.apk --format sarif  # GitHub code scanning
     python -m cn_sdk_atlas scan Podfile.lock        # iOS 依赖清单也行，Podfile/Package.swift/Cartfile 声明版也行
     python -m cn_sdk_atlas scan gradle.lockfile     # Android 依赖也行
@@ -78,6 +79,8 @@ from .matrix import (build_matrix, check_expectations,
                      matrix_to_markdown)
 from .privacy import privacy_to_json, privacy_to_markdown
 from .catalog import find_sdks, show_to_json, show_to_markdown
+from .office import (fixed_to_docx, fixed_to_html,
+                     to_declaration_docx, to_declaration_html)
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
@@ -166,9 +169,12 @@ def main(argv: list[str] | None = None) -> int:
                                     "dependency files / local libraries")
     p_scan.add_argument("--format",
                         choices=["markdown", "json", "declaration",
-                                 "csv", "tsv", "sarif"],
+                                 "csv", "tsv", "sarif",
+                                 "docx", "html"],
                         default="markdown",
                         help="csv/tsv: declaration table for spreadsheets; "
+                             "docx/html: declaration table as Word "
+                             "document / printable HTML (docx needs -o); "
                              "sarif: SARIF 2.1.0 for code scanning")
     p_scan.add_argument("-o", "--output", help="write result to file instead of stdout")
     p_scan.add_argument(
@@ -259,7 +265,8 @@ def main(argv: list[str] | None = None) -> int:
                               "undeclared SDKs are found")
     p_check.add_argument(
         "--fix", metavar="PATH",
-        help="write a fixed declaration table (.csv/.tsv/.md): "
+        help="write a fixed declaration table "
+             "(.csv/.tsv/.md/.docx/.html): "
              "undeclared SDKs added, blank fields filled, "
              "your filled fields untouched "
              "(修好的申报表写到这个文件)")
@@ -426,6 +433,11 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     perms = result.permissions if args.permissions else None
+    if args.format == "docx" and not args.output:
+        # 二进制往终端里倒没意义，还可能把终端弄乱
+        print("error: --format docx needs -o FILE.docx "
+              "(二进制不往终端倒)", file=sys.stderr)
+        return 2
     out = {
         "json": lambda: to_json(
             matches, warnings, unknown, allowed,
@@ -446,13 +458,24 @@ def main(argv: list[str] | None = None) -> int:
         "tsv": lambda: to_declaration_tsv(matches, allowed),
         "sarif": lambda: to_sarif(matches, apk.name, warnings, unknown,
                                   allowed),
+        "html": lambda: to_declaration_html(
+            matches, apk.name, warnings, unknown, allowed,
+            source_kind=result.kind, permissions=perms,
+            permissions_known=result.permissions_known),
+        "docx": lambda: to_declaration_docx(
+            matches, apk.name, warnings, unknown, allowed,
+            source_kind=result.kind, permissions=perms,
+            permissions_known=result.permissions_known),
     }.get(args.format, lambda: to_markdown(
         matches, apk.name, warnings, unknown, allowed,
         source_kind=result.kind, permissions=perms,
         permissions_known=result.permissions_known))()
     if args.output:
         try:
-            Path(args.output).write_text(out, encoding="utf-8")
+            if isinstance(out, bytes):
+                Path(args.output).write_bytes(out)
+            else:
+                Path(args.output).write_text(out, encoding="utf-8")
         except OSError as e:
             print(f"error: failed to write {_esc(args.output)}: {_esc(str(e))}", file=sys.stderr)
             return 2
@@ -591,9 +614,11 @@ def _check(args, sdks) -> int:
         return 2
     fix_suffix = Path(args.fix).suffix.lower() if args.fix else ""
     if args.fix and fix_suffix not in (".csv", ".tsv", ".md",
-                                       ".markdown"):
-        print("error: --fix path must end in .csv, .tsv or "
-              ".md (格式看后缀)", file=sys.stderr)
+                                       ".markdown", ".docx",
+                                       ".html", ".htm"):
+        print("error: --fix path must end in .csv, .tsv, "
+              ".md, .docx or .html (格式看后缀)",
+              file=sys.stderr)
         return 2
     if args.fix and _would_overwrite(args.fix, inputs,
                                      args.data):
@@ -642,9 +667,16 @@ def _check(args, sdks) -> int:
         text = fixed_to_tsv(fixed) if fix_suffix == ".tsv" \
             else fixed_to_markdown(fixed) \
             if fix_suffix in (".md", ".markdown") \
+            else fixed_to_docx(fixed) \
+            if fix_suffix == ".docx" \
+            else fixed_to_html(fixed) \
+            if fix_suffix in (".html", ".htm") \
             else fixed_to_csv(fixed)
         try:
-            Path(args.fix).write_text(text, encoding="utf-8")
+            if isinstance(text, bytes):
+                Path(args.fix).write_bytes(text)
+            else:
+                Path(args.fix).write_text(text, encoding="utf-8")
         except OSError as e:
             print(f"error: failed to write {_esc(args.fix)}: "
                   f"{_esc(str(e))}", file=sys.stderr)

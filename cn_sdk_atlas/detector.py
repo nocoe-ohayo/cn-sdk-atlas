@@ -2426,6 +2426,97 @@ def to_declaration_csv(matches: list[Match],
     return buf.getvalue()
 
 
+def _empty_declaration_note(source_kind, lockfile) -> str:
+    """没检出时那句丑话。Markdown/docx/html 共用一份，
+    各写各的迟早有一边把「未检测到≠没集成」写丢。"""
+    if lockfile:
+        return ("注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
+                "手动拖进工程的本地库（.xcframework/.aar/.jar）、本地路径依赖"
+                "都不在清单里（扫工程目录会合并本体，单扫清单不会），"
+                "申报前请结合工程核对。")
+    if source_kind == "archive":
+        return ("注意：这个 aar/jar 里没匹配到已知 SDK 指纹，不等于它"
+                "干净——类名混淆/relocate 过都会漏报，申报前请结合"
+                "厂商文档核对。")
+    if source_kind == "iosbin":
+        return ("注意：embedded framework 里没匹配到已知 SDK，"
+                "不等于没接——静态链接进主二进制的 SDK 这里"
+                "看不见，申报前请结合锁文件和工程核对。")
+    if source_kind == "mapping":
+        return ("注意：mapping 里只有被改名的类、seeds 里只有"
+                "入口类，-keep 保住原名的 SDK 类不在里面，"
+                "「未检测到」不等于没集成。")
+    if source_kind == "manifest":
+        return ("注意：源码 manifest 里没匹配到已知 SDK，"
+                "依赖库合并进来的组件不在这份里，"
+                "申报前请结合依赖清单核对。")
+    if source_kind == "snapshot":
+        return ("注意：这是基线快照记录，不是现扫的包，"
+                "快照多旧结果就多旧。")
+    return ("注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
+            "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
+
+
+def _declaration_notes(matches, confirmed, source_kind,
+                       lockfile) -> list[str]:
+    """申报表表尾的丑话清单（不带格式前缀）。
+    Markdown/docx/html 共用，口径只维护一份。"""
+    notes = []
+    if any(m.sdk["category"] == "hardening" for m in matches):
+        notes.append("⚠️ 检测到加固：dex 可能已加密，只靠包名识别的 SDK 会漏报，"
+                     "合规申报请扫加固前的包。")
+    if any(m.confidence == "medium" for m in confirmed):
+        if lockfile:
+            notes.append("medium 行只有共用基础库证据（如 UMCommon、友盟 common），"
+                         "或只在 test/debug 配置里声明，分不清/不进上架包，"
+                         "申报前请结合工程确认。")
+        elif source_kind == "manifest":
+            notes.append("medium 行只有源码 manifest 里的组件类名或 "
+                         "meta-key 一样证据，未见 dex，可能是依赖删了"
+                         "留下的残留声明，申报前请结合依赖确认。")
+        elif source_kind == "iosbin":
+            notes.append("medium 行只有共用基础库或 framework 名字证据，"
+                         "分不清接的是哪个/没见真二进制，申报前请结合"
+                         "工程确认。")
+        else:
+            notes.append("medium 行未见包名实锤（仅 .so/meta-key/dex 类型引用），"
+                         "申报前请结合项目依赖确认确实集成了该 SDK。")
+    if lockfile and confirmed:
+        notes.append("本表来自依赖清单/声明：锁文件证明解析到了确切版本、"
+                     "声明版只是约束，都不证明它链进了上架的 target，"
+                     "测试/其他平台 target 的依赖请剔除后再申报。")
+    if source_kind == "archive" and confirmed:
+        notes.append("本表来自扫 aar/jar 本体：它证明库文件里有这些 SDK，"
+                     "不证明 app 真的引用了这一份，申报前确认它真在"
+                     "出货的包里。")
+    if source_kind == "iosbin" and confirmed:
+        notes.append("本表来自扫 iOS 本体（ipa/xcframework/framework）："
+                     "静态链接进主二进制的 SDK 看不见，锁文件里有、"
+                     "这里没报的别漏申报。")
+    if source_kind == "mapping" and confirmed:
+        notes.append("本表来自扫 mapping/seeds：-keep 保住原名的类"
+                     "不在 mapping 里，没报出来的不等于没接；"
+                     "mapping 跟包不是同一次构建的话整份都别信。")
+    if source_kind == "manifest" and confirmed:
+        notes.append("本表来自扫源码 AndroidManifest.xml：依赖库"
+                     "合并进来的组件不在这份里，没报出来的别漏申报，"
+                     "申报前请结合依赖清单核对。")
+    if source_kind == "snapshot" and confirmed:
+        notes.append("本表来自基线快照记录，不是现扫的包："
+                     "置信度以当时为准，快照多旧结果就多旧，"
+                     "申报前确认快照对应的是要交的那个版本。")
+    if any(m.sdk.get("privacy_url") and m.sdk.get("privacy_url_scope", "portal") != "sdk"
+           for m in confirmed):
+        notes.append("标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
+                     "申报前请换成该 SDK 官方政策页链接。")
+    return notes
+
+
+DECLARATION_DISCLAIMER = (
+    "本清单由指纹匹配自动生成，申报前请逐项人工核对 SDK 名称、"
+    "使用目的与隐私政策链接，并按实际集成版本调整。")
+
+
 def to_declaration(matches: list[Match], apk_name: str = "",
                    warnings: list[str] | None = None,
                    unknown: list[dict] | None = None,
@@ -2450,33 +2541,8 @@ def to_declaration(matches: list[Match], apk_name: str = "",
     if not confirmed:
         lines.append("未检测到可确认的第三方 SDK。")
         lines.append("")
-        if lockfile:
-            lines.append("> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
-                         "手动拖进工程的本地库（.xcframework/.aar/.jar）、本地路径依赖"
-                         "都不在清单里（扫工程目录会合并本体，单扫清单不会），"
-                         "申报前请结合工程核对。")
-        elif source_kind == "archive":
-            lines.append("> 注意：这个 aar/jar 里没匹配到已知 SDK 指纹，不等于它"
-                         "干净——类名混淆/relocate 过都会漏报，申报前请结合"
-                         "厂商文档核对。")
-        elif source_kind == "iosbin":
-            lines.append("> 注意：embedded framework 里没匹配到已知 SDK，"
-                         "不等于没接——静态链接进主二进制的 SDK 这里"
-                         "看不见，申报前请结合锁文件和工程核对。")
-        elif source_kind == "mapping":
-            lines.append("> 注意：mapping 里只有被改名的类、seeds 里只有"
-                         "入口类，-keep 保住原名的 SDK 类不在里面，"
-                         "「未检测到」不等于没集成。")
-        elif source_kind == "manifest":
-            lines.append("> 注意：源码 manifest 里没匹配到已知 SDK，"
-                         "依赖库合并进来的组件不在这份里，"
-                         "申报前请结合依赖清单核对。")
-        elif source_kind == "snapshot":
-            lines.append("> 注意：这是基线快照记录，不是现扫的包，"
-                         "快照多旧结果就多旧。")
-        else:
-            lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
-                         "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
+        lines.append("> " + _empty_declaration_note(
+            source_kind, lockfile))
         lines.append("")
     else:
         lines.append("| " + " | ".join(DECLARATION_HEADER) + " |")
@@ -2495,53 +2561,9 @@ def to_declaration(matches: list[Match], apk_name: str = "",
             lines.append(f"- {_esc(m.sdk['name_zh'])}（{_esc(m.sdk['vendor'])}）"
                          f"— 置信度 {_esc(_declaration_row(m, allowed)[5])}")
         lines.append("")
-    if any(m.sdk["category"] == "hardening" for m in matches):
-        lines.append("> ⚠️ 检测到加固：dex 可能已加密，只靠包名识别的 SDK 会漏报，"
-                     "合规申报请扫加固前的包。")
-    if any(m.confidence == "medium" for m in confirmed):
-        if lockfile:
-            lines.append("> medium 行只有共用基础库证据（如 UMCommon、友盟 common），"
-                         "或只在 test/debug 配置里声明，分不清/不进上架包，"
-                         "申报前请结合工程确认。")
-        elif source_kind == "manifest":
-            lines.append("> medium 行只有源码 manifest 里的组件类名或 "
-                         "meta-key 一样证据，未见 dex，可能是依赖删了"
-                         "留下的残留声明，申报前请结合依赖确认。")
-        elif source_kind == "iosbin":
-            lines.append("> medium 行只有共用基础库或 framework 名字证据，"
-                         "分不清接的是哪个/没见真二进制，申报前请结合"
-                         "工程确认。")
-        else:
-            lines.append("> medium 行未见包名实锤（仅 .so/meta-key/dex 类型引用），"
-                         "申报前请结合项目依赖确认确实集成了该 SDK。")
-    if lockfile and confirmed:
-        lines.append("> 本表来自依赖清单/声明：锁文件证明解析到了确切版本、"
-                     "声明版只是约束，都不证明它链进了上架的 target，"
-                     "测试/其他平台 target 的依赖请剔除后再申报。")
-    if source_kind == "archive" and confirmed:
-        lines.append("> 本表来自扫 aar/jar 本体：它证明库文件里有这些 SDK，"
-                     "不证明 app 真的引用了这一份，申报前确认它真在"
-                     "出货的包里。")
-    if source_kind == "iosbin" and confirmed:
-        lines.append("> 本表来自扫 iOS 本体（ipa/xcframework/framework）："
-                     "静态链接进主二进制的 SDK 看不见，锁文件里有、"
-                     "这里没报的别漏申报。")
-    if source_kind == "mapping" and confirmed:
-        lines.append("> 本表来自扫 mapping/seeds：-keep 保住原名的类"
-                     "不在 mapping 里，没报出来的不等于没接；"
-                     "mapping 跟包不是同一次构建的话整份都别信。")
-    if source_kind == "manifest" and confirmed:
-        lines.append("> 本表来自扫源码 AndroidManifest.xml：依赖库"
-                     "合并进来的组件不在这份里，没报出来的别漏申报，"
-                     "申报前请结合依赖清单核对。")
-    if source_kind == "snapshot" and confirmed:
-        lines.append("> 本表来自基线快照记录，不是现扫的包："
-                     "置信度以当时为准，快照多旧结果就多旧，"
-                     "申报前确认快照对应的是要交的那个版本。")
-    if any(m.sdk.get("privacy_url") and m.sdk.get("privacy_url_scope", "portal") != "sdk"
-           for m in confirmed):
-        lines.append("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
-                     "申报前请换成该 SDK 官方政策页链接。")
+    for note in _declaration_notes(matches, confirmed,
+                                   source_kind, lockfile):
+        lines.append("> " + note)
     if permissions is not None:
         lines.append("")
         lines.append(permissions_to_markdown(
@@ -2550,8 +2572,7 @@ def to_declaration(matches: list[Match], apk_name: str = "",
     for w in _warnings_of(matches, warnings):
         lines.append(f"> ⚠️ {_esc(w)}")
     lines.extend(_unknown_section(_unknown_of(matches, unknown)))
-    lines.append("> 本清单由指纹匹配自动生成，申报前请逐项人工核对 SDK 名称、"
-                 "使用目的与隐私政策链接，并按实际集成版本调整。")
+    lines.append("> " + DECLARATION_DISCLAIMER)
     lines.append("")
     return "\n".join(lines)
 
