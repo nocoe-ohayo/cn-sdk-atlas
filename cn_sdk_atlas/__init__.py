@@ -55,7 +55,10 @@ from .privacy import (build_privacy_report, privacy_to_json,
                       privacy_to_markdown)
 from .catalog import (coverage, find_sdks, sdk_aliases,
                       show_to_json, show_to_markdown)
-from .r8mapping import (find_mapping_files, mapping_kind,
+from .r8mapping import (find_keep_files, find_mapping_files,
+                        keep_kind, mapping_kind,
+                        scan_keep_rules,
+                        scan_keep_rules_detailed,
                         scan_mapping, scan_mapping_detailed)
 from .srcmanifest import (find_manifest_files, manifest_kind,
                           scan_manifest, scan_manifest_detailed)
@@ -74,7 +77,7 @@ from .snapshot import (is_snapshot_path, load_snapshot,
                        looks_like_snapshot)
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.33.0"
+__version__ = "0.34.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -123,6 +126,8 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "show_to_markdown", "show_to_json",
            "scan_mapping", "scan_mapping_detailed",
            "find_mapping_files", "mapping_kind",
+           "scan_keep_rules", "scan_keep_rules_detailed",
+           "find_keep_files", "keep_kind",
            "scan_manifest", "scan_manifest_detailed",
            "find_manifest_files", "manifest_kind",
            "scan_pbxproj", "scan_pbxproj_detailed",

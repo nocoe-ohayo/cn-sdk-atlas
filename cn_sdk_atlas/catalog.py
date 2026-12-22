@@ -166,6 +166,12 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
             + "（-keep 保住原名的类不在 mapping 里）"
             if sdk["package_prefixes"]
             else "没登记包名前缀，mapping/seeds 里也认不出",
+        "proguard keep 规则": "包名模式靠包名前缀认："
+            + "、".join(sdk["package_prefixes"])
+            + "（单独一条只给 medium，规则可能是删 SDK "
+              "后剩下的；太宽的规则分不清产品只给 low）"
+            if sdk["package_prefixes"]
+            else "没登记包名前缀，keep 规则里也认不出",
     }
 
 

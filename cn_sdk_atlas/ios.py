@@ -728,9 +728,14 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                         find_unity_files, scan_unity_detailed,
                         unity_file_kind)
     from .unity import _sniff_kind as _unity_sniff
-    from .r8mapping import (MAX_MAPPING_FILES_IN_DIR,
-                            find_mapping_files, mapping_kind,
+    from .r8mapping import (MAX_KEEP_FILES_IN_DIR,
+                            MAX_MAPPING_FILES_IN_DIR,
+                            find_keep_files,
+                            find_mapping_files, keep_kind,
+                            mapping_kind,
+                            scan_keep_rules_detailed,
                             scan_mapping_detailed)
+    from .r8mapping import _sniff_keep_kind
     from .r8mapping import _sniff_kind as _mapping_sniff
     from .srcmanifest import (MAX_MANIFESTS_IN_DIR,
                               find_manifest_files,
@@ -773,6 +778,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         archives = find_archives(p)
         ios_bundles = find_ios_binaries(p)
         mapping_files = find_mapping_files(p)
+        keep_files = find_keep_files(p)
         manifest_files = find_manifest_files(p)
         pbxproj_files = find_pbxproj_files(p)
         bazel_files = find_bazel_files(p)
@@ -797,6 +803,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                            if not _in_unity_cache(f)]
             mapping_files = [f for f in mapping_files
                              if not _in_unity_cache(f)]
+            keep_files = [f for f in keep_files
+                          if not _in_unity_cache(f)]
             manifest_files = [f for f in manifest_files
                               if not _in_unity_cache(f)]
             pbxproj_files = [f for f in pbxproj_files
@@ -811,7 +819,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 and not archives and not ios_bundles \
                 and not mapping_files and not manifest_files \
                 and not pbxproj_files and not bazel_files \
-                and not desktop_files:
+                and not desktop_files and not keep_files:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
@@ -826,7 +834,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 "*.xcodeproj/project.pbxproj / "
                 "maven_install.json/MODULE.bazel/WORKSPACE / "
                 "*.csproj/packages.lock.json/vcpkg.json/"
-                "conanfile.txt)")
+                "conanfile.txt / proguard-rules.pro)")
         result = None
         if ios_files or dep_files or cross_files or oh_manifests \
                 or unity_files:
@@ -953,7 +961,10 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
              for f in bazel_files[:MAX_BAZEL_FILES_IN_DIR]] + \
             [(f, _scan_desktop, "desktop",
               f"{f.parent.name}/{f.name}")
-             for f in desktop_files[:MAX_DESKTOP_IN_DIR]]
+             for f in desktop_files[:MAX_DESKTOP_IN_DIR]] + \
+            [(f, scan_keep_rules_detailed, "keep",
+              f"{f.parent.name}/{f.name}")
+             for f in keep_files[:MAX_KEEP_FILES_IN_DIR]]
         warns = []
         if mapping_files:
             # build 产物可能是上次构建剩下的，跟当前代码/
@@ -974,6 +985,11 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 f"目录里找到 {len(bazel_files)} 份 Bazel "
                 f"依赖文件，只扫前 {MAX_BAZEL_FILES_IN_DIR} "
                 "份，结果可能不完整。")
+        if len(keep_files) > MAX_KEEP_FILES_IN_DIR:
+            warns.append(
+                f"目录里找到 {len(keep_files)} 份 keep 规则，"
+                f"只扫前 {MAX_KEEP_FILES_IN_DIR} 份，"
+                "结果可能不完整。")
         if len(desktop_files) > MAX_DESKTOP_IN_DIR:
             warns.append(
                 f"目录里找到 {len(desktop_files)} 份桌面"
@@ -1043,6 +1059,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         # usage.txt 也在这条：scan_mapping_detailed
         # 会明确拒绝它，别让它掉进 apk 扫描报个怪错
         return scan_mapping_detailed(p, sdks)
+    if keep_kind(p):
+        return scan_keep_rules_detailed(p, sdks)
     from .snapshot import (is_snapshot_path, load_snapshot,
                            looks_like_snapshot)
     if is_snapshot_path(p) and looks_like_snapshot(p):
@@ -1066,6 +1084,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_archive_detailed(p, sdks)
     if _mapping_sniff(p):
         return scan_mapping_detailed(p, sdks)
+    if _sniff_keep_kind(p):
+        return scan_keep_rules_detailed(p, sdks)
     if _manifest_sniff(p):
         return scan_manifest_detailed(p, sdks)
     if _pbxproj_sniff(p):

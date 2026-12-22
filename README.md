@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。桌面工程扫 `.csproj`、`packages.lock.json`、`vcpkg.json`、`conanfile.txt`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。桌面工程扫 `.csproj`、`packages.lock.json`、`vcpkg.json`、`conanfile.txt`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面；还没打包的扫 `proguard-rules.pro`，厂商让贴的 keep 规则里包名写得明明白白。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -76,6 +76,7 @@ cn-sdk-atlas scan pubspec.lock   # Flutter 依赖，package.json/yarn.lock/pnpm-
 cn-sdk-atlas scan entry.hap      # 鸿蒙包，oh-package.json5/.app/.har 也行
 cn-sdk-atlas scan Packages/manifest.json  # Unity，packages-lock.json/EDM4U 的 *Dependencies.xml 也行
 cn-sdk-atlas scan build/outputs/mapping/release/mapping.txt  # R8 mapping，混淆包靠原始类名认，seeds.txt 也行
+cn-sdk-atlas scan app/proguard-rules.pro  # keep 规则也行，consumer-rules.pro 同理
 cn-sdk-atlas scan my-app/        # 丢目录，清单和本地库合并扫，跨端工程一次扫完
 cn-sdk-atlas --version
 ```
@@ -411,7 +412,16 @@ cn-sdk-atlas scan my-app/   # 扫工程目录时 mapping 也合并进来，证�
 
 丑话三句。第一，mapping 里只有被改名的类。`-keep` 保住原名的不在里面，它没被改，mapping 没必要记。所以扫到的算实锤，没扫到的不等于没接。seeds 更窄，只有入口类。第二，mapping 必须跟要申报的包同一次构建。拿上个版本的、别的 flavor 的 mapping 对账，对出来的是假账，工具分不出来。扫工程目录时它会提醒你目录里那几份可能是旧构建剩下的，自己对。第三，`usage.txt` 不扫，直接报错。那是被 shrink 删掉的类清单，里面的 SDK 恰恰没进包，扫它结论整个是反的。
 
-当库用是 `scan_mapping("mapping.txt", load_dataset())`。
+打包前还有一份现成的：`proguard-rules.pro` / `consumer-rules.pro`。厂商接入文档第一步往往就是贴 keep 规则，规则里 SDK 包名写得明明白白，还没打包、mapping 还没生成时扫它先有个底，扫工程目录自动合并（`build/` 里的合并产物跳过，那是旧构建的）：
+
+```bash
+cn-sdk-atlas scan app/proguard-rules.pro
+cn-sdk-atlas scan my-app/   # gradle 清单 + keep 规则一起扫，双证据才 high
+```
+
+丑话比 mapping 多一句：规则是人手贴的。SDK 删了规则没删、模板自带的、照文档预先贴了还没接的，都会报，所以单独一条 keep 只给 medium，`-dontwarn` 那种压警告的更弱、不帮别人凑 high。`com.umeng.**` 这种太宽的规则分不清统计/推送/分享哪个产品，三个都只给 low 候选，不替人猜；底下只有一个产品的宽规则才报它。注释掉的、成员块里引用的类型、否定模式都不算集成。没写规则的 SDK 这里看不见，没扫到不等于没接。
+
+当库用是 `scan_mapping("mapping.txt", load_dataset())`，keep 规则是 `scan_keep_rules("proguard-rules.pro", load_dataset())`。
 
 ## 跨端工程：Flutter / React Native 扫依赖清单
 

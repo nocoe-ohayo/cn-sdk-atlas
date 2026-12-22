@@ -180,7 +180,11 @@ class Match:
             if e.startswith("snapshot:") and \
                     e[9:] in ("high", "medium", "low"):
                 return e[9:]
-        if "meta-shared" in kinds and kinds <= {"meta", "meta-shared"}:
+        if kinds & {"meta-shared", "keep-shared"} and kinds <= {
+                "meta", "meta-shared", "keep-shared",
+                "keep-warn"}:
+            # 共用 meta-key / 太宽的 keep 规则：分不清
+            # 兄弟 SDK 里到底哪个，是候选不是结论
             return "low"
         if kinds & {"package", "manifest-class"}:
             return "high"
@@ -241,7 +245,8 @@ class Match:
                         "bazel-shared",
                         "nuget-name", "nuget-test",
                         "vcpkg-name", "vcpkg-host",
-                        "conan-name", "conan-build"}) >= 2:
+                        "conan-name", "conan-build",
+                        "keep-shared", "keep-warn"}) >= 2:
             return "high"
         return "medium"
 
@@ -257,6 +262,9 @@ class Match:
         if "snapshot" in kinds:
             return f"{conf}（基线快照记录）"
         if conf == "low":
+            if "keep-shared" in kinds and \
+                    "meta-shared" not in kinds:
+                return "low（keep 规则太宽，分不清哪个产品）"
             return "low（共用 meta-key 候选）"
         if conf == "high":
             if "package" in kinds:
@@ -334,6 +342,10 @@ class Match:
             return "medium（仅测试/host/build 依赖里声明，不进上架包，申报前请剔除）"
         if kinds & {"edm4u-shared", "edm4u-pod-shared"}:
             return "medium（仅共用基础库命中，请人工确认接的是哪个）"
+        if kinds == {"keep"}:
+            return "medium（仅 keep 规则命中，可能是删 SDK 后剩的规则，请人工确认）"
+        if kinds == {"keep-warn"}:
+            return "medium（仅 -dontwarn 规则命中，请人工确认）"
         if kinds == {"abc"}:
             return "medium（仅鸿蒙 abc 字符串命中，请人工确认）"
         if kinds & {"framework-shared", "static-lib-shared",
@@ -2152,6 +2164,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 注意：源码 manifest 里没匹配到已知 SDK，不等于"
                 "没集成——依赖库 aar 合并进来的组件/meta-key "
                 "不在源码这份里，申报前请结合依赖清单核对。")
+        elif source_kind == "keep":
+            lines.append(
+                "> 注意：keep 规则里没认出已知 SDK，不等于没接——"
+                "没写规则的 SDK 这里看不见，写了的也可能是删 "
+                "SDK 后剩下的，申报前请结合依赖清单核对。")
         elif source_kind == "snapshot":
             lines.append(
                 "> 注意：这是上次 scan 存的基线快照，不是现扫"
@@ -2182,10 +2199,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
         lines.append("")
         if any(m.confidence == "low" for m in matches):
             lines.append(
-                "> Low-confidence rows share a meta-data key with sibling SDKs "
-                "and cannot be told apart from the manifest alone — candidates, "
-                "not confirmed installs. 低置信行是共用 meta-key 的候选，"
-                "仅凭 Manifest 无法区分装的是哪个，别直接抄进申报清单。"
+                "> Low-confidence rows are candidates that cannot be told "
+                "apart from sibling SDKs (shared meta-data key or an "
+                "over-broad keep rule) — not confirmed installs. "
+                "低置信行是分不清具体产品的候选（共用 meta-key / "
+                "太宽的 keep 规则），别直接抄进申报清单。"
             )
         lines.append(
             "> Fingerprint match only — verify before filing store privacy declarations. "
@@ -2223,6 +2241,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 这是扫源码 AndroidManifest.xml 的结果：组件/"
                 "meta-key 是声明不是 dex 实锤，依赖库合并进来"
                 "的组件不在里面，没报出来的不等于没接。")
+        if source_kind == "keep":
+            lines.append(
+                "> 这是扫 keep 规则的结果：规则是人手贴的，"
+                "单独一条只给 medium，可能是删 SDK 后剩下的；"
+                "没写规则的 SDK 这里看不见，没报出来的不等于没接。")
         if source_kind == "snapshot":
             lines.append(
                 "> 这是基线快照记录的结果，不是现扫的包："
@@ -2346,7 +2369,7 @@ DATA_TYPE_ZH = {
 CONFIDENCE_ZH = {
     "high": "high（包名命中）",
     "medium": "medium（仅 .so/meta-key 命中，请人工确认）",
-    "low": "low（共用 meta-key 候选）",
+    "low": "low（分不清具体产品的候选）",
 }
 
 
@@ -2450,6 +2473,10 @@ def _empty_declaration_note(source_kind, lockfile) -> str:
         return ("注意：源码 manifest 里没匹配到已知 SDK，"
                 "依赖库合并进来的组件不在这份里，"
                 "申报前请结合依赖清单核对。")
+    if source_kind == "keep":
+        return ("注意：keep 规则里没匹配到已知 SDK，不等于"
+                "没集成——没写规则的 SDK 这里看不见，申报前"
+                "请结合依赖清单核对。")
     if source_kind == "snapshot":
         return ("注意：这是基线快照记录，不是现扫的包，"
                 "快照多旧结果就多旧。")
@@ -2501,6 +2528,10 @@ def _declaration_notes(matches, confirmed, source_kind,
         notes.append("本表来自扫源码 AndroidManifest.xml：依赖库"
                      "合并进来的组件不在这份里，没报出来的别漏申报，"
                      "申报前请结合依赖清单核对。")
+    if source_kind == "keep" and confirmed:
+        notes.append("本表来自扫 keep 规则：规则是人手贴的，"
+                     "可能是删 SDK 后剩下的、也可能是预先贴了还没接，"
+                     "没写规则的 SDK 还会漏，申报前请结合依赖清单核对。")
     if source_kind == "snapshot" and confirmed:
         notes.append("本表来自基线快照记录，不是现扫的包："
                      "置信度以当时为准，快照多旧结果就多旧，"
@@ -2554,7 +2585,7 @@ def to_declaration(matches: list[Match], apk_name: str = "",
     if candidates:
         lines.append("### 待人工确认（低置信候选，勿直接申报）")
         lines.append("")
-        lines.append("以下 SDK 仅命中共用 meta-data key，无法区分实际集成的是哪一个，"
+        lines.append("以下 SDK 仅命中分不清具体产品的共用证据（共用 meta-data key / 太宽的 keep 规则），"
                      "请结合项目依赖人工确认后再决定是否申报：")
         lines.append("")
         for m in candidates:
@@ -2832,7 +2863,7 @@ def diff_to_markdown(diff: DiffResult) -> str:
             lines += [f"### 新增 SDK（{len(diff.added)}）", ""]
             lines += _diff_sdk_table(diff.added) + [""]
             if any(m.confidence == "low" for m in diff.added):
-                lines += ["> low 的是共用 meta-key 候选，不一定真装了，"
+                lines += ["> low 的是分不清具体产品的候选（共用 meta-key / 太宽的 keep 规则），不一定真装了，"
                           "别直接抄进申报表。", ""]
         if diff.removed:
             lines += [f"### 移除 SDK（{len(diff.removed)}）", ""]

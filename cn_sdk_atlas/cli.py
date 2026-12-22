@@ -17,6 +17,7 @@
     python -m cn_sdk_atlas scan oh-package.json5    # 鸿蒙依赖也行，.hap/.app/.har 本体也行
     python -m cn_sdk_atlas scan Packages/manifest.json  # Unity 工程也行，EDM4U 的 *Dependencies.xml 也认
     python -m cn_sdk_atlas scan build/outputs/mapping/release/mapping.txt  # R8 mapping，混淆包靠它认原始类名，seeds.txt 也行
+    python -m cn_sdk_atlas scan app/proguard-rules.pro  # keep 规则，打包前靠包名模式认，单独只给 medium
     python -m cn_sdk_atlas scan app/src/main/AndroidManifest.xml  # 源码 manifest 也行，组件/meta-key/权限
     python -m cn_sdk_atlas scan MyApp.xcodeproj/  # Xcode 工程也行，SPM 引用和 framework 引用
     python -m cn_sdk_atlas scan maven_install.json  # Bazel 也行，MODULE.bazel/WORKSPACE 声明版也行
@@ -63,7 +64,7 @@ from .gradle import find_dep_files
 from .crossplat import find_cross_files
 from .harmony import find_harmony_files
 from .unity import find_unity_files
-from .r8mapping import find_mapping_files
+from .r8mapping import find_keep_files, find_mapping_files
 from .srcmanifest import find_manifest_files
 from .xcodeproj import find_pbxproj_files
 from .bazel import find_bazel_files
@@ -159,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
                      "AndroidManifest.xml, "
                      "*.xcodeproj/project.pbxproj, Bazel "
                      "maven_install.json/MODULE.bazel/WORKSPACE, "
+                     "ProGuard/R8 *.pro keep rules, "
                      "desktop *.csproj/packages.lock.json/"
                      "packages.config/vcpkg.json/conanfile.txt/.py, "
                      "a baseline "
@@ -525,7 +527,8 @@ def _input_files(path: Path) -> list[Path]:
             + find_manifest_files(path) \
             + find_pbxproj_files(path) \
             + find_bazel_files(path) \
-            + find_desktop_files(path)
+            + find_desktop_files(path) \
+            + find_keep_files(path)
     return [path]
 
 

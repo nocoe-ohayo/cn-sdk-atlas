@@ -1494,7 +1494,7 @@ function toDeclaration(matches, apkName, warnings, unknown) {
   if (candidates.length) {
     lines.push("### 待人工确认（低置信候选，勿直接申报）");
     lines.push("");
-    lines.push("以下 SDK 仅命中共用 meta-data key，无法区分实际集成的是哪一个，"
+    lines.push("以下 SDK 仅命中分不清具体产品的共用证据（共用 meta-data key / 太宽的 keep 规则），"
       + "请结合项目依赖人工确认后再决定是否申报：");
     lines.push("");
     for (const m of candidates)
