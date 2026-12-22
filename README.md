@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -29,6 +29,7 @@ pip install cn-sdk-atlas
 cn-sdk-atlas scan your-app.apk
 cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.resolved 也行，Podfile/Package.swift/Cartfile 声明版也行
+cn-sdk-atlas scan MyApp.xcodeproj/  # Xcode 工程，SPM 引用和手动拖的 framework 引用
 cn-sdk-atlas scan gradle.lockfile  # Android 依赖，build.gradle/libs.versions.toml/pom.xml 也行
 cn-sdk-atlas scan app/src/main/AndroidManifest.xml  # 源码 manifest，组件/meta-key/权限
 cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内容认
@@ -219,7 +220,17 @@ cn-sdk-atlas diff old/Podfile.lock new/Podfile.lock   # 清单也能 diff，版�
 
 丑话三句。第一，清单证明解析到了这个版本，不证明它链进了上架的 target，测试 target、macOS target 的依赖也在里面，申报前确认它真在出货的包里。第二，手动拖进工程的 `.xcframework`、本地路径依赖，清单里没有，单扫清单扫不到——本体能扫，见下面 iOS 本体一节，扫工程目录时会自动合并。第三，mediation adapter 是套娃，`AnyThinkSDK` 在只能报 TopOn，它带进来的 GDT adapter 里那份优量汇不会跟着报出来。还有 `UMCommon` 这种共用基础库，接推送也会带进来，单独出现只报 medium 候选，不实锤友盟统计；`JCore`、`AMapFoundation` 这种分不清接的是哪个的，干脆不映射。普通开源库（Alamofire 那种）不进未知候选，不然全是噪音。清单坏了、或者根本不是清单，直接报错 exit 2，不静默给你一份空结果。
 
-当库用是 `scan_lockfile("Podfile.lock", load_dataset())`，或者 `scan_any_detailed(path, sdks)` 不管丢的是 apk、清单还是目录都行。
+Xcode 界面里加的 SPM 依赖，声明只写在工程文件里，锁文件埋在 xcworkspace 深处或者压根没生成。这份也能扫：
+
+```bash
+cn-sdk-atlas scan MyApp.xcodeproj/
+cn-sdk-atlas scan MyApp.xcodeproj/project.pbxproj
+cn-sdk-atlas scan ios-app/   # 目录里 pbxproj 跟锁文件合并，确切版本以锁文件为准
+```
+
+证据长这样：`pbxproj-spm:SensorsData/sa-sdk-ios@upToNextMajorVersion:4.9.0`。约束照实写，精确 pin 才填 version，URL 只留 owner/repo 不进证据。手动拖进工程的 `Bugly.framework`、`JPush.xcframework`、`.a` 文件引用也认，但只有名字没见真二进制，只给 medium；本体在手边扫目录时会自动合并本体证据。只挂在 test target 里的、或者引用留着但 build phase 里没挂的，证据里标出来，申报前自己对。系统 framework（UIKit 那种）不算。Pods 底下 CocoaPods 生成的工程跳过，那是 Podfile.lock 的影子。
+
+当库用是 `scan_lockfile("Podfile.lock", load_dataset())`，pbxproj 是 `scan_pbxproj("MyApp.xcodeproj", load_dataset())`，或者 `scan_any_detailed(path, sdks)` 不管丢的是 apk、清单还是目录都行。
 
 ## Android 工程那边：扫 Gradle/Maven 依赖
 

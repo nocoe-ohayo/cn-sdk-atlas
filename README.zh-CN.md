@@ -3,6 +3,7 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
+0.28.0 新加的在主 README 里：Xcode 工程 `project.pbxproj` 能扫了，界面里加的 SPM 依赖靠 product 名/仓库名认、约束照实写精确 pin 才填 version，手动拖的 framework/xcframework/.a 引用只有名字只给 medium，test target 独占和没挂 build phase 的引用标出来，repositoryURL 只留 owner/repo 防 token 泄漏，Pods 生成的工程跳过，扫目录跟锁文件合并。
 0.27.0 新加的在主 README 里：源码 `AndroidManifest.xml` 能扫了，组件类名/meta-key/权限认 SDK，组件单独出现只给 medium、跟 meta-key 双证据才 high，`tools:node="remove"` 和 `<queries>` 查别人包名不算集成，扫目录跟依赖清单合并、跳过 build 合并产物和 androidTest；源码这份不是合并后的，依赖库带进来的不在里面明说。
 0.26.0 新加的在主 README 里：基线快照当通用输入，`check baseline.json declared.csv`、`privacy`/`matrix`/`sbom`/`scan` 全认，不只是 diff，旧包不用留着也能对账；输出明说是旧记录不是现扫，快照再导出保留当初扫的类型和域名。
 0.25.0 新加的在主 README 里：iOS 声明清单也能扫，`Podfile`/`Package.swift`/`Cartfile` 锁文件还没生成时靠声明认，约束照实写进证据、精确 pin 才填 version，test target 里的 pod 只给 medium，本地 path pod 照样认，git URL 不进证据防 token 泄漏，扫目录跟锁文件合并。

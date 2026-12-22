@@ -737,7 +737,14 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                               manifest_kind,
                               scan_manifest_detailed)
     from .srcmanifest import _sniff_kind as _manifest_sniff
+    from .xcodeproj import (MAX_PBXPROJ_IN_DIR,
+                            find_pbxproj_files, pbxproj_kind,
+                            scan_pbxproj_detailed)
+    from .xcodeproj import _sniff_kind as _pbxproj_sniff
     p = Path(path)
+    if p.is_dir() and p.name.endswith(".xcodeproj") \
+            and (p / "project.pbxproj").is_file():
+        return scan_pbxproj_detailed(p, sdks)
     if p.is_dir() and (ios_binary_kind(p) in
                        ("xcframework", "framework", "app")
                        or _iosbin_sniff(p)):
@@ -758,6 +765,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         ios_bundles = find_ios_binaries(p)
         mapping_files = find_mapping_files(p)
         manifest_files = find_manifest_files(p)
+        pbxproj_files = find_pbxproj_files(p)
         if unity_files:
             # Unity 工程：Library/Temp 是生成缓存，里面的
             # PackageCache 副本/aar 跟 manifest 重复报；
@@ -780,11 +788,14 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                              if not _in_unity_cache(f)]
             manifest_files = [f for f in manifest_files
                               if not _in_unity_cache(f)]
+            pbxproj_files = [f for f in pbxproj_files
+                             if not _in_unity_cache(f)]
         if not ios_files and not dep_files and not cross_files \
                 and not oh_manifests and not har_files \
                 and not unity_files \
                 and not archives and not ios_bundles \
-                and not mapping_files and not manifest_files:
+                and not mapping_files and not manifest_files \
+                and not pbxproj_files:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
@@ -795,7 +806,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 "manifest.json / EDM4U *Dependencies.xml / "
                 "local .aar/.jar/.xcframework/.framework/.har / "
                 "R8 mapping.txt/seeds.txt / "
-                "src/**/AndroidManifest.xml)")
+                "src/**/AndroidManifest.xml / "
+                "*.xcodeproj/project.pbxproj)")
         result = None
         if ios_files or dep_files or cross_files or oh_manifests \
                 or unity_files:
@@ -898,7 +910,10 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
              for f in mapping_files[:MAX_MAPPING_FILES_IN_DIR]] + \
             [(f, scan_manifest_detailed, "manifest",
               f"{f.parent.name}/{f.name}")
-             for f in manifest_files[:MAX_MANIFESTS_IN_DIR]]
+             for f in manifest_files[:MAX_MANIFESTS_IN_DIR]] + \
+            [(f, scan_pbxproj_detailed, "pbxproj",
+              f"{f.parent.name}/{f.name}")
+             for f in pbxproj_files[:MAX_PBXPROJ_IN_DIR]]
         warns = []
         if mapping_files:
             # build 产物可能是上次构建剩下的，跟当前代码/
@@ -914,6 +929,11 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 f"mapping/seeds，只扫前 "
                 f"{MAX_MAPPING_FILES_IN_DIR} 份，"
                 "结果可能不完整。")
+        if len(pbxproj_files) > MAX_PBXPROJ_IN_DIR:
+            warns.append(
+                f"目录里找到 {len(pbxproj_files)} 份 "
+                f"project.pbxproj，只扫前 "
+                f"{MAX_PBXPROJ_IN_DIR} 份，结果可能不完整。")
         if len(manifest_files) > MAX_MANIFESTS_IN_DIR:
             warns.append(
                 f"目录里找到 {len(manifest_files)} 份源码 "
@@ -963,6 +983,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_archive_detailed(p, sdks)
     if manifest_kind(p):
         return scan_manifest_detailed(p, sdks)
+    if pbxproj_kind(p):
+        return scan_pbxproj_detailed(p, sdks)
     if mapping_kind(p):
         # usage.txt 也在这条：scan_mapping_detailed
         # 会明确拒绝它，别让它掉进 apk 扫描报个怪错
@@ -992,4 +1014,6 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_mapping_detailed(p, sdks)
     if _manifest_sniff(p):
         return scan_manifest_detailed(p, sdks)
+    if _pbxproj_sniff(p):
+        return scan_pbxproj_detailed(p, sdks)
     return scan_apk_detailed(p, sdks, collect_domains=collect_domains)

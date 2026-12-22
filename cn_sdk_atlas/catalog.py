@@ -119,7 +119,7 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
         "apk/aab/aar": "；".join(apk_bits) or "没登记指纹，认不出",
         "ios 清单/ipa": "、".join(
             n for n, _ in aliases["ios"])
-            + "（Podfile/Package.swift/Cartfile 声明版同名认）"
+            + "（Podfile/Package.swift/Cartfile/project.pbxproj 声明版同名认）"
             if aliases["ios"]
             else "没登记 pod/SPM 别名，清单和 framework 都认不出",
         "gradle/maven": "、".join(

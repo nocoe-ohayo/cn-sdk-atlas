@@ -199,7 +199,7 @@ class Match:
         if kinds & {"pod", "spm", "carthage", "gradle", "maven",
                     "pub", "npm", "ohpm", "upm", "edm4u",
                     "edm4u-pod", "podfile", "package-swift",
-                    "cartfile"}:
+                    "cartfile", "pbxproj-spm"}:
             # podfile/package-swift/cartfile 是声明版：
             # 直接依赖写在那儿，跟 build.gradle/pubspec.yaml
             # 声明一个硬度；版本是约束不是确切值，证据里
@@ -230,7 +230,9 @@ class Match:
                         "edm4u-shared", "edm4u-pod-shared",
                         "framework-shared", "static-lib-shared",
                         "dylib-shared", "framework-name",
-                        "static-lib-name", "dylib-name"}) >= 2:
+                        "static-lib-name", "dylib-name",
+                        "pbxproj-spm-shared",
+                        "pbxproj-spm-test"}) >= 2:
             return "high"
         return "medium"
 
@@ -261,6 +263,8 @@ class Match:
             if kinds & {"podfile", "package-swift",
                         "cartfile"}:
                 return "high（iOS 依赖声明命中，版本为约束）"
+            if "pbxproj-spm" in kinds:
+                return "high（Xcode 工程 SPM 声明命中，版本为约束）"
             if kinds & {"gradle", "maven"}:
                 return "high（Gradle/Maven 依赖清单命中）"
             if kinds & {"pub", "npm"}:
@@ -292,8 +296,10 @@ class Match:
         if kinds == {"pod-shared"}:
             return "medium（仅 iOS 共用基础库命中，请人工确认接的是哪个）"
         if kinds & {"podfile-shared", "package-swift-shared",
-                    "cartfile-shared"}:
+                    "cartfile-shared", "pbxproj-spm-shared"}:
             return "medium（仅 iOS 共用基础库声明，请人工确认接的是哪个）"
+        if kinds == {"pbxproj-spm-test"}:
+            return "medium（仅 test target 里声明，不进上架包，申报前请剔除）"
         if kinds == {"podfile-test"}:
             return "medium（仅 test target 里声明，不进上架包，申报前请剔除）"
         if kinds & {"gradle-shared", "maven-shared"}:
@@ -2007,7 +2013,9 @@ _LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage",
                    "maven", "maven-shared", "maven-test",
                    "pub", "pub-shared", "pub-dev",
                    "npm", "npm-dev",
-                   "ohpm", "ohpm-name", "ohpm-dev"}
+                   "ohpm", "ohpm-name", "ohpm-dev",
+                   "pbxproj-spm", "pbxproj-spm-shared",
+                   "pbxproj-spm-test"}
 
 
 def _is_lockfile_scan(matches, source_kind: str | None) -> bool:

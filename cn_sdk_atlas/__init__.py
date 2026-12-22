@@ -59,12 +59,14 @@ from .r8mapping import (find_mapping_files, mapping_kind,
                         scan_mapping, scan_mapping_detailed)
 from .srcmanifest import (find_manifest_files, manifest_kind,
                           scan_manifest, scan_manifest_detailed)
+from .xcodeproj import (find_pbxproj_files, pbxproj_kind,
+                        scan_pbxproj, scan_pbxproj_detailed)
 from .sarif import to_sarif
 from .snapshot import (is_snapshot_path, load_snapshot,
                        looks_like_snapshot)
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.27.0"
+__version__ = "0.28.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -112,4 +114,6 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "find_mapping_files", "mapping_kind",
            "scan_manifest", "scan_manifest_detailed",
            "find_manifest_files", "manifest_kind",
+           "scan_pbxproj", "scan_pbxproj_detailed",
+           "find_pbxproj_files", "pbxproj_kind",
            "__version__"]
