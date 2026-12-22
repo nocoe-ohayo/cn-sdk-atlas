@@ -15,6 +15,7 @@
     python -m cn_sdk_atlas scan oh-package.json5    # 鸿蒙依赖也行，.hap/.app/.har 本体也行
     python -m cn_sdk_atlas scan Packages/manifest.json  # Unity 工程也行，EDM4U 的 *Dependencies.xml 也认
     python -m cn_sdk_atlas scan build/outputs/mapping/release/mapping.txt  # R8 mapping，混淆包靠它认原始类名，seeds.txt 也行
+    python -m cn_sdk_atlas scan app/src/main/AndroidManifest.xml  # 源码 manifest 也行，组件/meta-key/权限
     python -m cn_sdk_atlas scan my-app/             # 目录：清单+本地库合并扫
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
@@ -58,6 +59,7 @@ from .crossplat import find_cross_files
 from .harmony import find_harmony_files
 from .unity import find_unity_files
 from .r8mapping import find_mapping_files
+from .srcmanifest import find_manifest_files
 from .ios import find_lockfiles, scan_any_detailed
 from .declared import (build_fixed_declaration, check_declared,
                        check_policy, check_to_json,
@@ -142,7 +144,8 @@ def main(argv: list[str] | None = None) -> int:
                      "manifest.json/packages-lock.json, EDM4U "
                      "*Dependencies.xml), .hap/.app/.har, "
                      "local .aar/.jar/.xcframework/.framework, "
-                     "R8 mapping.txt/seeds.txt, a baseline "
+                     "R8 mapping.txt/seeds.txt, source "
+                     "AndroidManifest.xml, a baseline "
                      "snapshot .json from scan --format json "
                      "--permissions, or a directory "
                      "containing them")
@@ -476,7 +479,8 @@ def _input_files(path: Path) -> list[Path]:
             + find_cross_files(path) + find_harmony_files(path) \
             + find_unity_files(path) \
             + find_archives(path) + find_ios_binaries(path) \
-            + find_mapping_files(path)
+            + find_mapping_files(path) \
+            + find_manifest_files(path)
     return [path]
 
 

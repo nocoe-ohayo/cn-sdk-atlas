@@ -141,6 +141,12 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
             if aliases["unity"]
             else "没登记品牌词，UPM 包名认不出"
                  "（EDM4U 坐标/pod 名照上面两张表）",
+        "androidmanifest 源码": "组件类名靠包名前缀认："
+            + "、".join(sdk["package_prefixes"])
+            + "；meta-key " + "、".join(sdk["meta_data_keys"])
+            + "（依赖库合并进来的组件不在源码这份里）"
+            if sdk["package_prefixes"] or sdk["meta_data_keys"]
+            else "没登记包名前缀/meta-key，源码 manifest 里认不出",
         "r8 mapping/seeds": "原始类名靠包名前缀认："
             + "、".join(sdk["package_prefixes"])
             + "（-keep 保住原名的类不在 mapping 里）"

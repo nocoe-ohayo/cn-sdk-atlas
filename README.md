@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -30,6 +30,7 @@ cn-sdk-atlas scan your-app.apk
 cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.resolved 也行，Podfile/Package.swift/Cartfile 声明版也行
 cn-sdk-atlas scan gradle.lockfile  # Android 依赖，build.gradle/libs.versions.toml/pom.xml 也行
+cn-sdk-atlas scan app/src/main/AndroidManifest.xml  # 源码 manifest，组件/meta-key/权限
 cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内容认
 cn-sdk-atlas scan app.ipa        # iOS 包，embedded framework 逐个认
 cn-sdk-atlas scan Vendor/Bugly.xcframework  # 手动拖的库本体也行
@@ -240,6 +241,24 @@ cn-sdk-atlas diff old/gradle.lockfile new/gradle.lockfile  # 版本升了也报
 丑话照样说。第一，`build.gradle` 和 catalog、pom 是声明不是解析结果，版本可能被冲突解决、`resolutionStrategy` 改掉，证据里写的是声明的那个；要确切版本扫 `gradle.lockfile`，动态版本（`+`、`latest.release`、区间）它会明说没确切版本号，不编。第二，构建期用的不算集成：`buildscript` 的 classpath、kapt/ksp、compileOnly（不打包）、BOM、gradle 插件，全跳过，注释掉的依赖也不算。`testImplementation`/`debugImplementation` 里声明的照样报，但只给 medium 并标着 test/debug——它不进上架包，申报时剔掉，藏起来反而容易漏看。第三，本地 aar/jar（`implementation files('libs/xxx.aar')`、flatDir）清单里只有文件名，光扫清单认不出来——但本体能扫，下一节。扫整个工程目录时 `libs/` 里的 aar/jar 会自动跟清单合并。iOS 手动拖的 xcframework 本体能扫，下一节之后那节。还有共用基础库：`JCore`、个推 `gtc`、友盟 `asms`/`utdid` 分不清接的是哪个，不映射；友盟 `common` 本身带统计，单独出现只报 medium 候选，跟 iOS 的 `UMCommon` 一个待遇。mediation adapter（`mediation-gdt-adapter` 那种）只是适配层，没配对应 SDK 不算装了，不报。`libs.xxx` 这种 catalog 引用单扫一个 `build.gradle` 解析不出来，它会警告；扫整个工程目录，catalog 会一起带上。清单坏了直接报错 exit 2，不静默给你空结果。
 
 当库用是 `scan_dep_file("gradle.lockfile", load_dataset())`。
+
+## 源码 AndroidManifest.xml：打包前先看声明
+
+依赖清单之外，工程里还躺着一份现成的：`app/src/main/AndroidManifest.xml`。不少 SDK 的集成痕迹就写在它里面，service/receiver 的类名是 SDK 的包名，meta-data 里是 `JPUSH_APPKEY` 这种 key，权限也列着。只拿到源码、CI 里还没构建，先丢它对一遍：
+
+```bash
+cn-sdk-atlas scan app/src/main/AndroidManifest.xml
+cn-sdk-atlas scan app/src/main/AndroidManifest.xml --permissions
+cn-sdk-atlas scan my-app/   # 各模块/flavor 的 manifest 跟依赖清单合并扫
+cn-sdk-atlas diff old/AndroidManifest.xml new/AndroidManifest.xml  # 权限增减也比
+```
+
+证据长这样：`manifest-src-class:cn.jpush.android`。组件类名单独出现只给 medium——没见过 dex，声明留着、依赖早删了的残留条目长一个样。跟 meta-key 双证据才 high，共用 key 的兄弟照样 low 候选。`tools:node="remove"` 的条目是明确要删的，不计证据；`<queries>` 里查别人 app 在不在的包名不是集成，不认；注释里的、instrumentation 测试入口也不算。`android:enabled="false"` 的组件证据里会标出来。权限是这份文件里声明的，`--forbid-permission` 门禁能直接用。
+
+丑话一句：这是源码 manifest，不是构建合并完的那份。依赖库 aar 带进来的组件和权限不在里面，没扫到不等于没接，申报前跟依赖清单一起看。扫目录时 `build/` 里的合并产物和 androidTest 的 manifest 会跳过，flavor 的几份并起来看，某个 flavor 删掉的组件在 main 里还留着就会照样报，出货的是哪份自己对。
+
+当库用是 `scan_manifest("AndroidManifest.xml", load_dataset())`。
+
 
 ## 本地 aar/jar：打开本体扫
 

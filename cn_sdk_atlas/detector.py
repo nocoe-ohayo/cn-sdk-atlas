@@ -274,6 +274,8 @@ class Match:
             if kinds & {"framework", "bundle-id", "static-lib",
                         "dylib"}:
                 return "high（iOS embedded framework 命中）"
+            if "manifest-src-class" in kinds:
+                return "high（源码 Manifest 组件类名 + meta-key 双证据）"
             if kinds & {"package-ref", "manifest-class-ref"}:
                 return "high（引用/组件类名 + .so/meta-key 双证据）"
             return "high（.so+meta-key 双证据）"
@@ -285,6 +287,8 @@ class Match:
             return "medium（仅 dex 类型引用、未见类定义，请人工确认）"
         if kinds == {"manifest-class-ref"}:
             return "medium（Manifest 组件类名命中、dex 里没这个类，请人工确认）"
+        if kinds == {"manifest-src-class"}:
+            return "medium（仅源码 Manifest 组件类名命中、未见 dex，请人工确认）"
         if kinds == {"pod-shared"}:
             return "medium（仅 iOS 共用基础库命中，请人工确认接的是哪个）"
         if kinds & {"podfile-shared", "package-swift-shared",
@@ -1804,7 +1808,8 @@ def _build_matches(sdks, descriptors, referenced, meta_keys,
     so_keys: set[str] = set()       # 只有 .so 实锤者的 key
     for m in matches:
         kinds = m._kinds
-        if kinds & {"package", "manifest-class"} or has_unique_key(m):
+        if kinds & {"package", "manifest-class",
+                    "manifest-src-class"} or has_unique_key(m):
             strong_keys |= set(m.sdk.get("meta_data_keys", []))
         elif "so" in kinds:
             so_keys |= set(m.sdk.get("meta_data_keys", []))
@@ -2020,7 +2025,8 @@ def is_sensitive_permission(permission: str) -> bool:
 
 
 def permissions_to_markdown(permissions: list[str],
-                            permissions_known: bool = True) -> str:
+                            permissions_known: bool = True,
+                            source_kind: str | None = None) -> str:
     """单包的权限清单。以前权限只在 diff 里露面，扫一个包
     想看它到底申请了啥还得自己翻 Manifest，解析明明已经
     做完了，藏着没道理。
@@ -2054,10 +2060,16 @@ def permissions_to_markdown(permissions: list[str],
     if len(ordered) > 200:
         lines.append(f"- …等 {len(ordered)} 个，完整清单用 "
                      "--format json --permissions 看")
-    lines += ["",
-              "> 权限是整个包合并后的声明，分不清哪个是"
-              "哪个 SDK 申请的、哪个是你自己申请的，"
-              "申报权限用途时自己对。", ""]
+    if source_kind == "manifest":
+        lines += ["",
+                  "> 这是源码 manifest 里声明的权限，依赖库合并"
+                  "进来的还没算；也分不清哪个是哪个 SDK 申请的、"
+                  "哪个是你自己申请的，申报权限用途时自己对。", ""]
+    else:
+        lines += ["",
+                  "> 权限是整个包合并后的声明，分不清哪个是"
+                  "哪个 SDK 申请的、哪个是你自己申请的，"
+                  "申报权限用途时自己对。", ""]
     return "\n".join(lines)
 
 
@@ -2105,6 +2117,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "入口类，-keep 保住原名的 SDK 类不在里面，"
                 "「未检测到」不等于没集成；mapping 还得跟要"
                 "申报的包同一次构建。")
+        elif source_kind == "manifest":
+            lines.append(
+                "> 注意：源码 manifest 里没匹配到已知 SDK，不等于"
+                "没集成——依赖库 aar 合并进来的组件/meta-key "
+                "不在源码这份里，申报前请结合依赖清单核对。")
         elif source_kind == "snapshot":
             lines.append(
                 "> 注意：这是上次 scan 存的基线快照，不是现扫"
@@ -2171,6 +2188,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "那次构建里；但 -keep 保住原名的类不在 mapping "
                 "里，没报出来的不等于没接，mapping 跟包不是"
                 "同一次构建的话整份都别信。")
+        if source_kind == "manifest":
+            lines.append(
+                "> 这是扫源码 AndroidManifest.xml 的结果：组件/"
+                "meta-key 是声明不是 dex 实锤，依赖库合并进来"
+                "的组件不在里面，没报出来的不等于没接。")
         if source_kind == "snapshot":
             lines.append(
                 "> 这是基线快照记录的结果，不是现扫的包："
@@ -2191,7 +2213,8 @@ def to_markdown(matches: list[Match], apk_name: str = "",
     if permissions is not None:
         lines.append("")
         lines.append(permissions_to_markdown(
-            permissions, permissions_known).rstrip())
+            permissions, permissions_known,
+            source_kind=source_kind).rstrip())
     for w in _warnings_of(matches, warnings):
         lines.append(f"> ⚠️ {_esc(w)}")
     lines.extend(_unknown_section(_unknown_of(matches, unknown)))
@@ -2414,6 +2437,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
             lines.append("> 注意：mapping 里只有被改名的类、seeds 里只有"
                          "入口类，-keep 保住原名的 SDK 类不在里面，"
                          "「未检测到」不等于没集成。")
+        elif source_kind == "manifest":
+            lines.append("> 注意：源码 manifest 里没匹配到已知 SDK，"
+                         "依赖库合并进来的组件不在这份里，"
+                         "申报前请结合依赖清单核对。")
         elif source_kind == "snapshot":
             lines.append("> 注意：这是基线快照记录，不是现扫的包，"
                          "快照多旧结果就多旧。")
@@ -2446,6 +2473,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
             lines.append("> medium 行只有共用基础库证据（如 UMCommon、友盟 common），"
                          "或只在 test/debug 配置里声明，分不清/不进上架包，"
                          "申报前请结合工程确认。")
+        elif source_kind == "manifest":
+            lines.append("> medium 行只有源码 manifest 里的组件类名或 "
+                         "meta-key 一样证据，未见 dex，可能是依赖删了"
+                         "留下的残留声明，申报前请结合依赖确认。")
         elif source_kind == "iosbin":
             lines.append("> medium 行只有共用基础库或 framework 名字证据，"
                          "分不清接的是哪个/没见真二进制，申报前请结合"
@@ -2469,6 +2500,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         lines.append("> 本表来自扫 mapping/seeds：-keep 保住原名的类"
                      "不在 mapping 里，没报出来的不等于没接；"
                      "mapping 跟包不是同一次构建的话整份都别信。")
+    if source_kind == "manifest" and confirmed:
+        lines.append("> 本表来自扫源码 AndroidManifest.xml：依赖库"
+                     "合并进来的组件不在这份里，没报出来的别漏申报，"
+                     "申报前请结合依赖清单核对。")
     if source_kind == "snapshot" and confirmed:
         lines.append("> 本表来自基线快照记录，不是现扫的包："
                      "置信度以当时为准，快照多旧结果就多旧，"
@@ -2480,7 +2515,8 @@ def to_declaration(matches: list[Match], apk_name: str = "",
     if permissions is not None:
         lines.append("")
         lines.append(permissions_to_markdown(
-            permissions, permissions_known).rstrip())
+            permissions, permissions_known,
+            source_kind=source_kind).rstrip())
     for w in _warnings_of(matches, warnings):
         lines.append(f"> ⚠️ {_esc(w)}")
     lines.extend(_unknown_section(_unknown_of(matches, unknown)))
@@ -2634,7 +2670,8 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
     snapshot_involved = "snapshot" in (old.kind, new.kind)
     perm_ok = eff_kind(old) is not None and \
         eff_kind(old) == eff_kind(new) and (
-            eff_kind(old) in ("apk", "archive", "harmony")
+            eff_kind(old) in ("apk", "archive", "harmony",
+                              "manifest")
             or (eff_kind(old) == "iosbin"
                 and old.permissions_known
                 and new.permissions_known))
