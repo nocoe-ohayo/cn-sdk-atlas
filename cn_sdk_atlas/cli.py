@@ -6,6 +6,8 @@
     python -m cn_sdk_atlas scan app.apk --format json
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
+    python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
+    python -m cn_sdk_atlas sbom app.apk --format spdx -o sbom.json
     python -m cn_sdk_atlas list          # 看看数据集里都有啥
 
 退出码: 0 正常（或没触发 --fail-on/--fail-on-change）;
@@ -23,6 +25,7 @@ from .detector import (
     diff_to_markdown, load_dataset, scan_apk_detailed,
     to_declaration, to_json, to_markdown,
 )
+from .sbom import to_cyclonedx, to_spdx
 
 _CONF_RANK = {"low": 1, "medium": 2, "high": 3}
 
@@ -68,6 +71,17 @@ def main(argv: list[str] | None = None) -> int:
     p_diff.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
 
+    p_sbom = sub.add_parser(
+        "sbom", help="export detected SDKs as an SBOM "
+                     "(CycloneDX 1.5 / SPDX 2.3 JSON; 导出 SBOM)")
+    p_sbom.add_argument("apk", help="path to .apk or .aab file")
+    p_sbom.add_argument("--format", choices=["cyclonedx", "spdx"],
+                        default="cyclonedx")
+    p_sbom.add_argument("-o", "--output",
+                        help="write SBOM to file instead of stdout")
+    p_sbom.add_argument("--data", default=argparse.SUPPRESS,
+                        help="path to sdks.json (default: bundled dataset)")
+
     p_list = sub.add_parser("list", help="list all SDKs in the dataset")
     p_list.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
@@ -88,6 +102,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "diff":
         return _diff(args, sdks)
+    if args.cmd == "sbom":
+        return _sbom(args, sdks)
 
     apk = Path(args.apk)
     if not apk.exists():
@@ -180,3 +196,39 @@ def _diff(args, sdks) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def _sbom(args, sdks) -> int:
+    apk = Path(args.apk)
+    if not apk.exists():
+        print(f"error: {_esc(str(apk))} not found", file=sys.stderr)
+        return 2
+    if args.output and _would_overwrite(args.output, [apk], args.data):
+        print(f"error: refusing to overwrite input file {_esc(args.output)}",
+              file=sys.stderr)
+        return 2
+    try:
+        result = scan_apk_detailed(apk, sdks)
+    except Exception as e:  # 和 scan 一样，别甩 traceback
+        print(f"error: failed to read {_esc(str(apk))}: {_esc(str(e))}",
+              file=sys.stderr)
+        return 2
+    for w in result.warnings:
+        print(f"warning: {_esc(w)}", file=sys.stderr)
+    # 没检出也照样输出合法的空 SBOM，exit 0——CI 里拿它当
+    # 产物存档，没 SDK 是正常结果不是错误
+    out = to_spdx(result.matches, apk.name, result.warnings,
+                  result.unknown_prefixes) if args.format == "spdx" \
+        else to_cyclonedx(result.matches, apk.name, result.warnings,
+                          result.unknown_prefixes)
+    if args.output:
+        try:
+            Path(args.output).write_text(out, encoding="utf-8")
+        except OSError as e:
+            print(f"error: failed to write {_esc(args.output)}: {_esc(str(e))}",
+                  file=sys.stderr)
+            return 2
+        print(f"wrote {_esc(args.output)} ({len(result.matches)} SDKs)")
+    else:
+        print(out)
+    return 0

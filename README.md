@@ -31,7 +31,7 @@ cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 cn-sdk-atlas --version
 ```
 
-装不上（比如我还没传 PyPI——包已经 build 好验过了，就差我拿自己的 token 传，步骤写在 RELEASING.md——或者你那边 pypi 抽风）就 clone 下来直接跑，一样：
+装不上（你那边 pypi 抽风之类的）就 clone 下来直接跑，一样：
 
 ```bash
 git clone https://github.com/nocoe-ohayo/cn-sdk-atlas
@@ -116,6 +116,20 @@ apk/aab 可以混着比。比四样：SDK 新增/移除/置信度变化、权限
 
 丑话一样说前面：域名只是 dex 里写死的字符串，不是抓包。动态下发、拼出来、加密的域名它看不见。权限只认 Manifest 里正经挂在根元素底下的 `uses-permission`，manifest 解析不了的时候它会明说权限清单不完整，不会把「看不见」报成「删了」。两个包扫出来没区别，它也只敢说没扫出区别——混淆和动态加载的它本来就瞎，见下面。
 
+## 导出 SBOM：sbom
+
+申报表是给商店看的。工具链不吃 Markdown，它吃 SBOM。所以扫完能直接导出：
+
+```bash
+cn-sdk-atlas sbom app.apk                        # CycloneDX 1.5 JSON，默认
+cn-sdk-atlas sbom app.aab --format spdx          # SPDX 2.3 JSON，aab 一样
+cn-sdk-atlas sbom app.apk -o sbom.json           # 写文件
+```
+
+每个检出的 SDK 是一个 component / package：名称、厂商、purl（`pkg:generic/cn-sdk-atlas/<id>` 这种自家标识，不冒充 Maven 坐标）、置信度和证据（CycloneDX 放 properties，SPDX 放 annotations）。low 候选也进，但标着 low。数据集里没有的未知包前缀不进 components，连是谁都不知道，造一个出来是撒谎，只记在 metadata 里。没检出就输出合法的空 SBOM，exit 0，不报错，CI 里存档不用特判。
+
+版本字段没有。SDK 的确切版本指纹扫不出来，编一个进去，下游拿假版本对 CVE，比没有更糟。Dependency-Track 那类工具吃这份 SBOM 没问题，但它本质还是指纹匹配的结果，不是构建系统给的依赖清单，别当实锤用。当库用就是 `to_cyclonedx(matches, "app.apk")` / `to_spdx(...)`。
+
 ## 先把丑话说前面
 
 指纹是我从各家公开接入文档里一条条抠的。文档会过期，包名会改版。所以扫到 = 大概率在里面，不是证据。没扫到也不等于没接。
@@ -173,7 +187,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 168 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 182 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
