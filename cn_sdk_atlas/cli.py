@@ -13,6 +13,7 @@
     python -m cn_sdk_atlas scan app.ipa             # iOS 包也行，xcframework/framework 也行
     python -m cn_sdk_atlas scan pubspec.lock        # Flutter 依赖也行，package.json/yarn.lock/pnpm-lock.yaml 也行
     python -m cn_sdk_atlas scan oh-package.json5    # 鸿蒙依赖也行，.hap/.app/.har 本体也行
+    python -m cn_sdk_atlas scan Packages/manifest.json  # Unity 工程也行，EDM4U 的 *Dependencies.xml 也认
     python -m cn_sdk_atlas scan my-app/             # 目录：清单+本地库合并扫
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
@@ -50,6 +51,7 @@ from .ipa import find_ios_binaries, ios_binary_kind
 from .gradle import find_dep_files
 from .crossplat import find_cross_files
 from .harmony import find_harmony_files
+from .unity import find_unity_files
 from .ios import find_lockfiles, scan_any_detailed
 from .declared import (build_fixed_declaration, check_declared,
                        check_to_json, check_to_markdown,
@@ -126,7 +128,9 @@ def main(argv: list[str] | None = None) -> int:
                      "pom.xml, pubspec.lock/pubspec.yaml, "
                      "package.json/package-lock.json/yarn.lock/"
                      "pnpm-lock.yaml, oh-package.json5/"
-                     "oh-package-lock.json5), .hap/.app/.har, "
+                     "oh-package-lock.json5, Unity Packages/"
+                     "manifest.json/packages-lock.json, EDM4U "
+                     "*Dependencies.xml), .hap/.app/.har, "
                      "local .aar/.jar/.xcframework/.framework, "
                      "or a directory containing them")
     p_scan.add_argument("apk", help="path to .apk/.aab/.ipa, dependency "
@@ -418,6 +422,7 @@ def _input_files(path: Path) -> list[Path]:
             return [path] + inner[:5000]
         return [path] + find_lockfiles(path) + find_dep_files(path) \
             + find_cross_files(path) + find_harmony_files(path) \
+            + find_unity_files(path) \
             + find_archives(path) + find_ios_binaries(path)
     return [path]
 

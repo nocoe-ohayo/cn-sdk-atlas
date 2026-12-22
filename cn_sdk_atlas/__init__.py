@@ -35,6 +35,10 @@ from .harmony import (
     find_harmony_files, harmony_file_kind, scan_harmony,
     scan_harmony_detailed,
 )
+from .unity import (
+    find_unity_files, scan_unity, scan_unity_detailed,
+    unity_file_kind,
+)
 from .declared import (
     CheckResult, DeclaredRow, FieldIssue, FixedDeclaration,
     build_fixed_declaration, check_declared,
@@ -51,7 +55,7 @@ from .sarif import to_sarif
 from .snapshot import is_snapshot_path, load_snapshot
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.20.0"
+__version__ = "0.21.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -74,6 +78,8 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "parse_declared_rows", "read_declared_rows",
            "read_declared", "check_to_markdown", "check_to_json",
            "find_harmony_files", "harmony_file_kind",
+           "scan_unity", "scan_unity_detailed",
+           "find_unity_files", "unity_file_kind",
            "diff_apks", "diff_to_markdown",
            "diff_to_json", "to_markdown", "to_json",
            "to_declaration", "to_declaration_csv",

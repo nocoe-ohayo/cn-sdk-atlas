@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -35,6 +35,7 @@ cn-sdk-atlas scan app.ipa        # iOS 包，embedded framework 逐个认
 cn-sdk-atlas scan Vendor/Bugly.xcframework  # 手动拖的库本体也行
 cn-sdk-atlas scan pubspec.lock   # Flutter 依赖，package.json/yarn.lock/pnpm-lock.yaml 也行
 cn-sdk-atlas scan entry.hap      # 鸿蒙包，oh-package.json5/.app/.har 也行
+cn-sdk-atlas scan Packages/manifest.json  # Unity，packages-lock.json/EDM4U 的 *Dependencies.xml 也行
 cn-sdk-atlas scan my-app/        # 丢目录，清单和本地库合并扫，跨端工程一次扫完
 cn-sdk-atlas --version
 ```
@@ -280,6 +281,22 @@ cn-sdk-atlas diff old/pubspec.lock new/pubspec.lock   # 版本升了也报
 
 丑话照旧。第一，`pubspec.yaml` / `package.json` 里写的是版本约束（`^4.0.0`），不是确切版本，证据里照实写约束、version 字段留空，要确切版本扫 lock 文件。第二，`dev_dependencies` 里声明的照样报，但只给 medium 并标 dev——它不进出货包，申报时剔掉。`yarn.lock` / `pnpm-lock.yaml` 里分不出 dev 和 main，那两份扫的全报，自己对。第三，本地 path 依赖、git 依赖清单里只有路径，认不出来；扫目录时 `node_modules/` 和 `example/` 跳过，示例工程里接的 SDK 不是你 app 接的。`umeng_common_sdk` 是友盟 common 件、本身带统计，单独出现只给 medium，跟 iOS 的 `UMCommon` 一个待遇。清单坏了直接报错 exit 2，不静默报空。
 
+## Unity 工程：UPM 和 EDM4U
+
+游戏那边一半是 Unity。国产 SDK 在 Unity 里两条路：UPM 包写在 `Packages/manifest.json`，或者 C# 插件配一份 EDM4U 的 `*Dependencies.xml`，打包时才去拉原生 SDK。以前丢个 Unity 工程进来，这两份都不认，只能扫到 `Assets/Plugins` 里躺着的本体，靠 EDM4U 拉的那批全瞎。现在都认：
+
+```bash
+cn-sdk-atlas scan Packages/manifest.json     # UPM 声明
+cn-sdk-atlas scan Packages/packages-lock.json  # 解析完的确切版本，传递依赖标出来
+cn-sdk-atlas scan Assets/JPush/Editor/JPushDependencies.xml  # EDM4U，坐标/pod 名照 Gradle/iOS 两张表认
+cn-sdk-atlas scan my-unity-game/             # 目录：UPM + EDM4U + Assets/Plugins 本体合并扫
+cn-sdk-atlas diff old/Packages/packages-lock.json new/Packages/packages-lock.json
+```
+
+EDM4U 那边是真坐标真 pod 名，`edm4u:cn.jiguang.sdk:jpush@5.2.0` 这种，硬度跟 Gradle 清单一样。UPM 包名没有核实过的精确别名表，跟鸿蒙一个口径按名字认：包名是厂商命名空间（`com.tencent.bugly`）或带独立品牌词段报 high，`umeng`+`push`、`amap`+`location` 这种组合会分到对应产品，只是子串沾边（`myjpushwrapper`）只给 medium，第三方封装包也会被报，看一眼它到底是啥。`Packages/` 底下的 embedded 包也认，它自己声明的依赖标传递。
+
+丑话两句。git/file 依赖的原始字符串不进证据，只标 `(git)`/`(file)`——git URL 里经常塞着 token，原样抄进申报表等于帮人泄密。扫工程目录时 `Library/`、`Temp/` 跳过，那是 Unity 生成缓存，里面的 PackageCache 副本跟 manifest 重复报只会添乱；`Assets/Plugins` 里的 aar/xcframework 本体照样合并。
+
 ## iOS 本体：ipa 和手动拖的 xcframework
 
 锁文件那节的丑话第二句：手动拖进工程的 `.xcframework` 不在任何清单里。厂商官网下载 SDK、解压、拖进 Xcode，这条路 iOS 这边申报时最容易漏，跟 Android 的 `libs/` 一个性质。所以本体直接打开扫，打好的包也一样：
@@ -446,7 +463,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 405 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 416 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

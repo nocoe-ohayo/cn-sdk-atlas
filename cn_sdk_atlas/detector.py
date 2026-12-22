@@ -191,7 +191,8 @@ class Match:
         # 只在 test/debug 配置里声明的依赖，不进上架包，也
         # 只给 medium，申报前自己剔。
         if kinds & {"pod", "spm", "carthage", "gradle", "maven",
-                    "pub", "npm", "ohpm"}:
+                    "pub", "npm", "ohpm", "upm", "edm4u",
+                    "edm4u-pod"}:
             return "high"
         # iOS 本体：embedded framework 里真有 Mach-O 二进制、
         # 或 bundle id 就是厂商命名空间，跟包名命中一个硬度。
@@ -211,7 +212,8 @@ class Match:
                         "gradle-shared", "maven-shared",
                         "gradle-test", "maven-test",
                         "pub-shared", "pub-dev", "npm-dev",
-                        "ohpm-name", "ohpm-dev",
+                        "ohpm-name", "ohpm-dev", "upm-name",
+                        "edm4u-shared", "edm4u-pod-shared",
                         "framework-shared", "static-lib-shared",
                         "dylib-shared", "framework-name",
                         "static-lib-name", "dylib-name"}) >= 2:
@@ -244,6 +246,8 @@ class Match:
                 return "high（Flutter/RN 依赖清单命中）"
             if "ohpm" in kinds:
                 return "high（鸿蒙依赖清单命中）"
+            if kinds & {"upm", "edm4u", "edm4u-pod"}:
+                return "high（Unity 依赖清单命中）"
             if kinds & {"abc", "so"} and "abc" in kinds:
                 return "high（鸿蒙 abc 字符串 + .so 双证据）"
             if kinds & {"framework", "bundle-id", "static-lib",
@@ -272,6 +276,10 @@ class Match:
             return "medium（仅 dev 依赖里声明，不进上架包，申报前请剔除）"
         if kinds == {"ohpm-name"}:
             return "medium（仅鸿蒙包名沾品牌词，请人工确认是啥）"
+        if kinds == {"upm-name"}:
+            return "medium（仅 Unity 包名沾品牌词，请人工确认是啥）"
+        if kinds & {"edm4u-shared", "edm4u-pod-shared"}:
+            return "medium（仅共用基础库命中，请人工确认接的是哪个）"
         if kinds == {"abc"}:
             return "medium（仅鸿蒙 abc 字符串命中，请人工确认）"
         if kinds & {"framework-shared", "static-lib-shared",

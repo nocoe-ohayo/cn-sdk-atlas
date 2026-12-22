@@ -3,6 +3,7 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
+0.21.0 新加的在主 README 里：Unity 工程扫描，`Packages/manifest.json`/`packages-lock.json` 按品牌词认 UPM 包（组合词段分产品、子串沾边只给 medium），EDM4U 的 `*Dependencies.xml` 照 Gradle 坐标和 iOS pod 名认，embedded 包也认，git 依赖 URL 不进证据防 token 泄漏，扫目录跳过 `Library/` 缓存跟 `Assets/Plugins` 本体合并。
 0.20.0 新加的在主 README 里：`check --fix declared-fixed.csv` 直接写出修好的申报表，补漏报行、填空栏、删重复，你手填的非空字段不覆盖，没检出的行保留不偷删，修完还空着的字段才 exit 1。
 0.19.0 新加的在主 README 里：基线快照，`scan --format json --permissions -o baseline.json` 存下来，`diff baseline.json new.apk` 直接当旧版比，旧包不用留；老裸数组 json 只比 SDK，权限/域名没记就明说不比。
 0.18.0 新加的在主 README 里：单包 `scan --permissions` 出权限清单，敏感权限（Android/iOS 用途串/鸿蒙）标出来，`--forbid-permission`/`--fail-on-sensitive-permission` 给 CI 当门禁，权限看不见时门禁 exit 2 不假装过。
