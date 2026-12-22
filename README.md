@@ -20,6 +20,41 @@ https://nocoe-ohayo.github.io/cn-sdk-atlas/
 [搜索页](https://nocoe-ohayo.github.io/cn-sdk-atlas/search.html) 按名称/厂商/类别/
 收集的数据类型/隐私链接筛，63 个全在。结果能导出申报表，Markdown 下载，或者复制 TSV 粘到 Excel / 在线表格里。低置信度的候选单独放一区，不跟正式清单混。跟 CLI 用同一套规则、同一份数据，测试盯着两边别跑偏。
 
+## 先跑个演示
+
+不想拿自己的包试，仓库里有个合成工程，一条命令从扫到对账全流程跑完：
+
+```bash
+git clone https://github.com/nocoe-ohayo/cn-sdk-atlas
+cd cn-sdk-atlas
+python3 examples/run_demo.py
+```
+
+`examples/sample-app/` 是假工程，Android `build.gradle` + iOS `Podfile.lock`，极光、友盟统计、Bugly 三家，坐标和 pod 名是真的。`declared.csv` 是故意填错的申报表，漏了 Bugly、友盟隐私链接空着。演示六步：扫工程、生成申报表、拿错表对账（这步该红，exit 1)、`--fix` 修表、拿修好的表再对（该绿）、出隐私标签草稿。每步真命令真输出，exit code 对不上脚本自己先报错，不演假的。真输出节选：
+
+```markdown
+=== 第 1 步：扫工程目录，Android+iOS 清单合并 ===
+$ python3 -m cn_sdk_atlas scan examples/sample-app
+## SDK scan: sample-app
+
+Detected 3 SDK(s). / 共检测到 3 个 SDK。
+
+| SDK | Vendor / 厂商 | Category / 类别 | Confidence | Evidence / 证据 | Data types / 数据类型 |
+|---|---|---|---|---|---|
+| 友盟统计 (Umeng Analytics) | 友盟同欣（北京）科技有限公司（友盟+） | analytics | high | pod-shared:UMCommon@7.5.2, pod:UMAnalytics@7.5.0 (direct), gradle:com.umeng.umsdk:analytics@9.6.0 | device_id, app_usage, network |
+| Bugly 崩溃 (Tencent Bugly) | 深圳市腾讯计算机系统有限公司（腾讯） | crash | high | pod:Bugly@2.6.1 (direct), gradle:com.tencent.bugly:crashreport@4.1.0 | device_id, crash_log, device_model |
+| 极光推送 (JPush) | 深圳市和讯华谷信息技术有限公司（极光） | push | high | pod:JPush@5.2.0 (direct), gradle:cn.jiguang.sdk:jpush@5.2.0 | device_id, push_token, network |
+
+=== 第 3 步：拿故意填错的表对账，这步就该红 ===
+$ python3 -m cn_sdk_atlas check examples/sample-app examples/sample-app/declared.csv
+## 申报对账：sample-app
+
+⚠️ 检出但未申报 1 个，交上去大概率被打回来：
+...
+- ⚠️ 友盟统计（privacy_url）：隐私政策链接没填（或还是「待补充」占位符）
+[exit 1]
+```
+
 ## 怎么跑
 
 没依赖。纯 python，3.10+ 就行。
