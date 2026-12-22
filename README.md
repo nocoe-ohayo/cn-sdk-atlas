@@ -78,6 +78,8 @@ python3 -m cn_sdk_atlas scan app.apk -o report.md           # 写文件，不会
 python3 -m cn_sdk_atlas scan app.apk --fail-on medium       # CI 用，medium 以上直接 exit 1
 python3 -m cn_sdk_atlas scan app.apk --no-unknown           # 不看未知包名前缀候选
 python3 -m cn_sdk_atlas list                               # 数据集里都有啥
+python3 -m cn_sdk_atlas show jpush                         # 一个 SDK 各平台叫啥、哪些面认不出
+python3 -m cn_sdk_atlas list --category ads --data-type location  # 按类别/数据类型筛
 ```
 
 csv/tsv 就是申报表那六栏。低置信候选空一行隔离在后面，重复一遍表头。确认完哪行是真的，整行剪上去。格子以 `= + - @` 开头的会加单引号掐掉，不然粘进 Excel 被当公式算，厂商名里塞个 `=2+2` 就能坑你。
@@ -416,6 +418,21 @@ cn-sdk-atlas matrix a.apk b.ipa --format csv     # 粘 Excel，json 也行
 
 门禁口径：low 候选不算「有」，满足不了 `--expect`，也不触发 `--forbid`，但格子里照样标着。`--only-diff` 藏起来的行门禁照样算，藏了不等于没有。id 写错 exit 2，不静默忽略。
 
+## 查一个 SDK：show 和 list 筛选
+
+别名表散在五个模块里。想确认极光在 iOS 清单里叫啥、Flutter 包名是啥、鸿蒙靠哪个品牌词认、哪些面压根认不出它，以前得翻源码。现在一次看全：
+
+```bash
+cn-sdk-atlas show jpush            # id 查
+cn-sdk-atlas show Bugly            # 别名也能查，极光推送/com.umeng.analytics/libjpush.so 都行
+cn-sdk-atlas show jpush --format json
+cn-sdk-atlas list --search 友盟     # 按名字/厂商/别名/包名前缀/.so/meta-key 找
+cn-sdk-atlas list --category ads --data-type location
+cn-sdk-atlas list --format json
+```
+
+`show` 出厂商、用途、数据类型、隐私链接（专属页还是门户页标清）、包名前缀/.so/meta-key 指纹（meta-key 跟谁共用也标）、还有每个扫描面的覆盖：iOS 清单、Gradle 坐标、pub、npm、鸿蒙品牌词、Unity。没登记别名的面明说认不出——小米推送在 iOS 清单里就是认不出，扫不到不等于没接。弱证据别名（`UMCommon`、友盟 common 那种共用基础库）单独标。查「友盟」这种一对三的，列候选让你挑 id，不替你猜是哪个，exit 2。类别/数据类型写错也 exit 2 并列合法值，不静默给你空表。
+
 ## 先把丑话说前面
 
 指纹是我从各家公开接入文档里一条条抠的。文档会过期，包名会改版。所以扫到 = 大概率在里面，不是证据。没扫到也不等于没接。
@@ -473,7 +490,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 425 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 431 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

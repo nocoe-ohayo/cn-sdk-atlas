@@ -30,6 +30,8 @@
     python -m cn_sdk_atlas matrix free.apk paid.apk app.ipa  # 多包矩阵，哪个 SDK 在哪个包
     python -m cn_sdk_atlas sbom app.apk --format spdx -o sbom.json
     python -m cn_sdk_atlas list          # 看看数据集里都有啥
+    python -m cn_sdk_atlas show jpush    # 一个 SDK 各平台叫啥、靠什么指纹认、哪些面认不出
+    python -m cn_sdk_atlas list --category push --data-type location  # 按类别/数据类型筛
 
 退出码: 0 正常（或没触发 --fail-on/--fail-on-change）;
 1 触发 --fail-on 或 --fail-on-change; 2 参数/文件/数据集错误。
@@ -64,6 +66,7 @@ from .matrix import (build_matrix, check_expectations,
                      matrix_to_csv, matrix_to_json,
                      matrix_to_markdown)
 from .privacy import privacy_to_json, privacy_to_markdown
+from .catalog import find_sdks, show_to_json, show_to_markdown
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
@@ -287,8 +290,36 @@ def main(argv: list[str] | None = None) -> int:
     p_matrix.add_argument("--data", default=argparse.SUPPRESS,
                           help="path to sdks.json (default: bundled dataset)")
 
-    p_list = sub.add_parser("list", help="list all SDKs in the dataset")
+    p_list = sub.add_parser(
+        "list", help="list SDKs in the dataset, optionally "
+                     "filtered (数据集里都有啥，可筛)")
+    p_list.add_argument("--search", metavar="QUERY",
+                        help="match id/name/vendor/alias/"
+                             "package prefix/.so/meta-key")
+    p_list.add_argument("--category",
+                        help="only this category (push/ads/"
+                             "analytics/...)")
+    p_list.add_argument("--data-type", dest="data_type",
+                        help="only SDKs collecting this "
+                             "data type (location/device_id/"
+                             "...)")
+    p_list.add_argument("--format", choices=["text", "json"],
+                        default="text")
     p_list.add_argument("--data", default=argparse.SUPPRESS,
+                        help="path to sdks.json (default: bundled dataset)")
+
+    p_show = sub.add_parser(
+        "show", help="one SDK in detail: vendor, data types, "
+                     "fingerprints, per-platform aliases and "
+                     "which scan surfaces can't see it "
+                     "(一个 SDK 各平台叫啥、哪些面认不出)")
+    p_show.add_argument("query", help="sdk id, Chinese/English "
+                                      "name, or an alias "
+                                      "(Bugly, jpush, 极光推送)")
+    p_show.add_argument("--format",
+                        choices=["markdown", "json"],
+                        default="markdown")
+    p_show.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
 
     args = parser.parse_args(argv)
@@ -299,11 +330,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.cmd == "list":
-        for s in sorted(sdks, key=lambda x: (x["category"], x["id"])):
-            print(f"{_esc(s['id']):<24} {_esc(s['name_zh'])}  "
-                  f"[{_esc(s['category'])}]  {_esc(s['vendor'])}")
-        print(f"\n{len(sdks)} SDKs in dataset.")
-        return 0
+        return _list(args, sdks)
+    if args.cmd == "show":
+        return _show(args, sdks)
 
     if args.cmd == "diff":
         return _diff(args, sdks)
@@ -791,3 +820,72 @@ def _matrix(args, sdks) -> int:
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
     return 1 if violations else 0
+
+
+def _list(args, sdks) -> int:
+    rows = list(sdks)
+    if args.category:
+        known = sorted({s["category"] for s in sdks})
+        if args.category not in known:
+            print(f"error: unknown category "
+                  f"{_esc(args.category)} (valid: "
+                  f"{', '.join(known)})", file=sys.stderr)
+            return 2
+        rows = [s for s in rows
+                if s["category"] == args.category]
+    if args.data_type:
+        known = sorted({t for s in sdks
+                        for t in s["data_types"]})
+        if args.data_type not in known:
+            print(f"error: unknown data type "
+                  f"{_esc(args.data_type)} (valid: "
+                  f"{', '.join(known)})", file=sys.stderr)
+            return 2
+        rows = [s for s in rows
+                if args.data_type in s["data_types"]]
+    if args.search:
+        hit_ids = {s["id"] for s in find_sdks(sdks, args.search)}
+        rows = [s for s in rows if s["id"] in hit_ids]
+    rows.sort(key=lambda x: (x["category"], x["id"]))
+    if args.format == "json":
+        import json as _json
+        print(_json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    for s in rows:
+        print(f"{_esc(s['id']):<24} {_esc(s['name_zh'])}  "
+              f"[{_esc(s['category'])}]  {_esc(s['vendor'])}")
+    filtered = args.category or args.data_type or args.search
+    print(f"\n{len(rows)} SDKs "
+          + ("matched." if filtered else "in dataset."))
+    return 0
+
+
+def _show(args, sdks) -> int:
+    hits = find_sdks(sdks, args.query)
+    if not hits:
+        print(f"error: no SDK matches {_esc(args.query)} "
+              "(try 'cn-sdk-atlas list --search "
+              f"{_esc(args.query)}')", file=sys.stderr)
+        return 2
+    # 精确命中只有一个才出详情；友盟这种一查三个的，
+    # 列候选让人挑，不替人猜是哪个
+    exact = [s for s in hits
+             if args.query.strip().lower()
+             in (s["id"], s["name_zh"].lower(),
+                 s["name_en"].lower())]
+    if len(exact) == 1:
+        hits = exact
+    if len(hits) > 1:
+        print(f"{len(hits)} SDKs match "
+              f"{_esc(args.query)}, pick one by id:")
+        for s in hits:
+            print(f"  {_esc(s['id']):<24} "
+                  f"{_esc(s['name_zh'])}  "
+                  f"[{_esc(s['category'])}]  "
+                  f"{_esc(s['vendor'])}")
+        return 2
+    sdk = hits[0]
+    out = show_to_json(sdk, sdks) if args.format == "json" \
+        else show_to_markdown(sdk, sdks)
+    sys.stdout.write(out if out.endswith("\n") else out + "\n")
+    return 0
