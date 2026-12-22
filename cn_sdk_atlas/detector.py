@@ -159,6 +159,10 @@ class _Warnings(list):
 class Match:
     sdk: dict
     evidence: list[str] = field(default_factory=list)
+    # 只有 iOS 依赖清单（Podfile.lock 那类）能给出确切版本，
+    # APK 指纹扫不出来就留 None，不编。清单里同一 SDK 出现
+    # 两个版本时也留 None 并警告，证据里两个都写着。
+    version: str | None = None
 
     @property
     def _kinds(self) -> set[str]:
@@ -173,6 +177,11 @@ class Match:
         if "meta-shared" in kinds and kinds <= {"meta", "meta-shared"}:
             return "low"
         if kinds & {"package", "manifest-class"}:
+            return "high"
+        # iOS 依赖清单里解析到了确切版本：比 dex 里引用一下硬，
+        # 至少构建图里真有它。pod-shared 是 UMCommon 那种共用
+        # 基础库，分不清接的是统计还是推送，单独出现只给 medium。
+        if kinds & {"pod", "spm", "carthage"}:
             return "high"
         # package-ref 单独出现只是 medium（引用了≠装了），
         # 和 .so/meta 凑双证据时走下面的 >=2 -> high
@@ -202,6 +211,8 @@ class Match:
                 return "high（包名命中）"
             if "manifest-class" in kinds:
                 return "high（Manifest 组件类名命中）"
+            if kinds & {"pod", "spm", "carthage"}:
+                return "high（iOS 依赖清单命中）"
             if kinds & {"package-ref", "manifest-class-ref"}:
                 return "high（引用/组件类名 + .so/meta-key 双证据）"
             return "high（.so+meta-key 双证据）"
@@ -213,6 +224,8 @@ class Match:
             return "medium（仅 dex 类型引用、未见类定义，请人工确认）"
         if kinds == {"manifest-class-ref"}:
             return "medium（Manifest 组件类名命中、dex 里没这个类，请人工确认）"
+        if kinds == {"pod-shared"}:
+            return "medium（仅 iOS 共用基础库命中，请人工确认接的是哪个）"
         return "medium（仅 .so/meta-key 命中，请人工确认）"
 
 
@@ -232,6 +245,10 @@ class ScanResult:
     # 过一遍不便宜），普通 scan 不填。动态下发/拼出来的域名
     # 这里看不见，它不是抓包。
     domains: list[str] = field(default_factory=list)
+    # 扫的是啥："apk"（含 aab/套娃）还是 "lockfile"（iOS 依赖
+    # 清单，含扫目录合并多份清单）。输出措辞和 diff 的权限口径
+    # 靠它分，清单里没有权限信息不等于没申请权限。
+    kind: str = "apk"
 
 
 class MatchList(list):
@@ -1823,11 +1840,24 @@ def _unknown_section(candidates: list[dict]) -> list[str]:
     return lines
 
 
+_LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage"}
+
+
+def _is_lockfile_scan(matches, source_kind: str | None) -> bool:
+    # 没检出时证据里看不出来，靠调用方传 source_kind；
+    # 检出了就看证据种类，库用户不传也对。
+    if source_kind is not None:
+        return source_kind == "lockfile"
+    return any(m._kinds & _LOCKFILE_KINDS for m in matches)
+
+
 def to_markdown(matches: list[Match], apk_name: str = "",
                 warnings: list[str] | None = None,
                 unknown: list[dict] | None = None,
-                allowed: set[str] | None = None) -> str:
+                allowed: set[str] | None = None,
+                source_kind: str | None = None) -> str:
     allowed = allowed or set()
+    lockfile = _is_lockfile_scan(matches, source_kind)
     lines: list[str] = []
     title = f"SDK scan: {_esc(apk_name)}" if apk_name else "SDK scan"
     lines.append(f"## {title}")
@@ -1835,9 +1865,15 @@ def to_markdown(matches: list[Match], apk_name: str = "",
     if not matches:
         lines.append("No known Chinese SDKs detected. / 未检测到已知国产 SDK。")
         lines.append("")
-        lines.append(
-            "> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
-            "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
+        if lockfile:
+            lines.append(
+                "> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
+                "手动拖进工程的 .xcframework/.framework、本地路径依赖"
+                "都不在清单里，申报前请结合工程核对。")
+        else:
+            lines.append(
+                "> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
+                "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
     else:
         lines.append(f"Detected {len(matches)} SDK(s). / 共检测到 {len(matches)} 个 SDK。")
         lines.append("")
@@ -1868,6 +1904,11 @@ def to_markdown(matches: list[Match], apk_name: str = "",
             "> Fingerprint match only — verify before filing store privacy declarations. "
             "指纹匹配仅供参考，申报前请人工核对。"
         )
+        if lockfile:
+            lines.append(
+                "> 依赖清单证明解析到了这个版本，不证明它链进了上架的 "
+                "target——测试 target、其他平台 target 的依赖也在清单里，"
+                "申报前确认它真在出货的包里。")
         if any(m.sdk["id"] in allowed for m in matches):
             lines.append(
                 "> allowlisted 的 SDK 只是不触发 --fail-on，照样在包里、"
@@ -1896,6 +1937,8 @@ def to_json(matches: list[Match], warnings: list[str] | None = None,
             "id": m.sdk["id"],
             # 只在真用了 allowlist 时加这个字段，没用的人输出不变
             **({"allowed": m.sdk["id"] in allowed} if allowed else {}),
+            # 版本只有依赖清单扫得出来，没有就不加字段，不编
+            **({"version": m.version} if m.version else {}),
             "name_zh": m.sdk["name_zh"],
             "name_en": m.sdk["name_en"],
             "vendor": m.sdk["vendor"],
@@ -2036,7 +2079,8 @@ def to_declaration_csv(matches: list[Match],
 def to_declaration(matches: list[Match], apk_name: str = "",
                    warnings: list[str] | None = None,
                    unknown: list[dict] | None = None,
-                   allowed: set[str] | None = None) -> str:
+                   allowed: set[str] | None = None,
+                   source_kind: str | None = None) -> str:
     """生成工信部/应用商店隐私申报用的第三方 SDK 清单（Markdown 表格）。
 
     申报表通用五栏：SDK 名称 / 提供方 / 使用目的 / 收集个人信息类型 /
@@ -2044,6 +2088,7 @@ def to_declaration(matches: list[Match], apk_name: str = "",
     .so+meta-key 凑的 high 长得不一样）。低置信候选单独一节，
     别混进正式清单。所有字段过 _esc，换行/竖线伪造不了申报行。
     """
+    lockfile = _is_lockfile_scan(matches, source_kind)
     lines: list[str] = []
     title = f"第三方 SDK 申报清单：{_esc(apk_name)}" if apk_name else "第三方 SDK 申报清单"
     lines.append(f"## {title}")
@@ -2053,8 +2098,13 @@ def to_declaration(matches: list[Match], apk_name: str = "",
     if not confirmed:
         lines.append("未检测到可确认的第三方 SDK。")
         lines.append("")
-        lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
-                     "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
+        if lockfile:
+            lines.append("> 注意：依赖清单里没匹配到已知 SDK 指纹，不等于没集成——"
+                         "手动拖进工程的 .xcframework/.framework、本地路径依赖"
+                         "都不在清单里，申报前请结合工程核对。")
+        else:
+            lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
+                         "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
         lines.append("")
     else:
         lines.append("| " + " | ".join(DECLARATION_HEADER) + " |")
@@ -2077,8 +2127,16 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         lines.append("> ⚠️ 检测到加固：dex 可能已加密，只靠包名识别的 SDK 会漏报，"
                      "合规申报请扫加固前的包。")
     if any(m.confidence == "medium" for m in confirmed):
-        lines.append("> medium 行未见包名实锤（仅 .so/meta-key/dex 类型引用），"
-                     "申报前请结合项目依赖确认确实集成了该 SDK。")
+        if lockfile:
+            lines.append("> medium 行只有共用基础库证据（如 UMCommon），"
+                         "分不清接的是同厂商哪个 SDK，申报前请结合工程确认。")
+        else:
+            lines.append("> medium 行未见包名实锤（仅 .so/meta-key/dex 类型引用），"
+                         "申报前请结合项目依赖确认确实集成了该 SDK。")
+    if lockfile and confirmed:
+        lines.append("> 本表来自依赖清单：清单证明解析到了这个版本，不证明它"
+                     "链进了上架的 target，测试/其他平台 target 的依赖请剔除"
+                     "后再申报。")
     if any(m.sdk.get("privacy_url") and m.sdk.get("privacy_url_scope", "portal") != "sdk"
            for m in confirmed):
         lines.append("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"
@@ -2165,9 +2223,13 @@ class DiffResult:
 
 def diff_apks(old_path: str | Path, new_path: str | Path,
               sdks: list[dict]) -> DiffResult:
-    """扫两个包（APK/AAB 都行，可以混着比），对出 SDK/权限/域名差别。"""
-    old = scan_apk_detailed(old_path, sdks, collect_domains=True)
-    new = scan_apk_detailed(new_path, sdks, collect_domains=True)
+    """扫两边对出 SDK/权限/域名差别。APK/AAB 可以混着比，
+    iOS 依赖清单（Podfile.lock 那类，含目录）也能比——清单
+    没有权限/域名信息，那两块自动标不可信，不装作没变化。"""
+    # ios.py 顶层 import 本模块，这里延迟 import 躲循环
+    from .ios import scan_any_detailed
+    old = scan_any_detailed(old_path, sdks, collect_domains=True)
+    new = scan_any_detailed(new_path, sdks, collect_domains=True)
     old_by_id = {m.sdk["id"]: m for m in old.matches}
     new_by_id = {m.sdk["id"]: m for m in new.matches}
 
@@ -2183,14 +2245,21 @@ def diff_apks(old_path: str | Path, new_path: str | Path,
                                             - old_by_id.keys())],
         removed=[old_by_id[i] for i in sorted(old_by_id.keys()
                                               - new_by_id.keys())],
+        # 置信度变了算变化；依赖清单两边版本都确切且不一样也算，
+        # SDK 没换但悄悄升了大版本，申报的隐私链接可能就过期了
         changed=[(old_by_id[i], new_by_id[i])
                  for i in sorted(old_by_id.keys() & new_by_id.keys())
-                 if old_by_id[i].confidence != new_by_id[i].confidence],
+                 if old_by_id[i].confidence != new_by_id[i].confidence
+                 or (old_by_id[i].version and new_by_id[i].version
+                     and old_by_id[i].version != new_by_id[i].version)],
         permissions_added=sorted(set(new.permissions)
-                                 - set(old.permissions)),
+                                 - set(old.permissions))
+        if old.kind == new.kind == "apk" else [],
         permissions_removed=sorted(set(old.permissions)
-                                   - set(new.permissions)),
-        permissions_known=old.permissions_known and new.permissions_known,
+                                   - set(new.permissions))
+        if old.kind == new.kind == "apk" else [],
+        permissions_known=old.permissions_known and new.permissions_known
+        and old.kind == new.kind == "apk",
         domains_added=sorted(set(new.domains) - set(old.domains)),
         domains_removed=sorted(set(old.domains) - set(new.domains)),
         new_data_types=sorted(confirmed_types(new)
@@ -2249,6 +2318,8 @@ def diff_to_markdown(diff: DiffResult) -> str:
             bits.append(f"多了 {len(diff.added)} 个 SDK")
         if diff.removed:
             bits.append(f"少了 {len(diff.removed)} 个 SDK")
+        if diff.changed:
+            bits.append(f"{len(diff.changed)} 个 SDK 置信度/版本变了")
         if diff.permissions_added:
             bits.append(f"多了 {len(diff.permissions_added)} 个权限")
         if diff.permissions_removed:
@@ -2268,12 +2339,18 @@ def diff_to_markdown(diff: DiffResult) -> str:
             lines += [f"### 移除 SDK（{len(diff.removed)}）", ""]
             lines += _diff_sdk_table(diff.removed) + [""]
         if diff.changed:
-            lines += [f"### 置信度变化（{len(diff.changed)}）", ""]
+            lines += [f"### 置信度/版本变化（{len(diff.changed)}）", ""]
             for old_m, new_m in diff.changed:
+                bits = []
+                if old_m.confidence != new_m.confidence:
+                    bits.append(f"{old_m.confidence} -> {new_m.confidence}")
+                if old_m.version and new_m.version \
+                        and old_m.version != new_m.version:
+                    bits.append(f"{old_m.version} -> {new_m.version}")
                 lines.append(
                     f"- {_esc(new_m.sdk['name_zh'])} "
                     f"({_esc(new_m.sdk['name_en'])}): "
-                    f"{old_m.confidence} -> {new_m.confidence}"
+                    f"{_esc('，'.join(bits))}"
                     f"（新版证据：{_esc(', '.join(new_m.evidence))}）")
             lines.append("")
         if diff.new_data_types:
@@ -2295,8 +2372,9 @@ def diff_to_markdown(diff: DiffResult) -> str:
         lines += _diff_list_section("移除域名", diff.domains_removed)
         lines += _unknown_section(diff.unknown_added)
     if not diff.permissions_known:
-        lines += ["> ⚠️ 有个包的 Manifest 没解析出来，权限清单不完整，"
-                  "权限 diff 可能漏报，别当结论。", ""]
+        lines += ["> ⚠️ 权限清单不完整（Manifest 没解析出来，或比的是 "
+                  "iOS 依赖清单、根本没有权限信息），权限 diff "
+                  "可能漏报，别当结论。", ""]
     lines += ["> 域名是 dex 字符串里写死的 URL 域名，不是抓包结果；"
               "动态下发、拼接、加密的域名看不见。SDK 是指纹匹配，"
               "申报前人工核对。", ""]
@@ -2314,6 +2392,7 @@ def _match_dict(m: Match) -> dict:
         "vendor": m.sdk["vendor"],
         "category": m.sdk["category"],
         "confidence": m.confidence,
+        **({"version": m.version} if m.version else {}),
         "evidence": m.evidence,
         "data_types": m.sdk.get("data_types", []),
     }
@@ -2328,7 +2407,11 @@ def diff_to_json(diff: DiffResult) -> str:
         "removed_sdks": [_match_dict(m) for m in diff.removed],
         "confidence_changed": [
             {"id": new_m.sdk["id"],
-             "from": old_m.confidence, "to": new_m.confidence}
+             "from": old_m.confidence, "to": new_m.confidence,
+             **({"version_from": old_m.version,
+                 "version_to": new_m.version}
+                if old_m.version and new_m.version
+                and old_m.version != new_m.version else {})}
             for old_m, new_m in diff.changed],
         "permissions_added": diff.permissions_added,
         "permissions_removed": diff.permissions_removed,

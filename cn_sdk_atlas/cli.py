@@ -6,6 +6,8 @@
     python -m cn_sdk_atlas scan app.apk --format json
     python -m cn_sdk_atlas scan app.apk --format csv    # 申报表粘 Excel
     python -m cn_sdk_atlas scan app.apk --format sarif  # GitHub code scanning
+    python -m cn_sdk_atlas scan Podfile.lock        # iOS 依赖清单也行
+    python -m cn_sdk_atlas scan ios-app/            # 目录：合并扫里面的清单
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
@@ -25,10 +27,11 @@ from pathlib import Path
 from . import __version__
 from .detector import (
     _esc, default_dataset_path, diff_apks, diff_to_json,
-    diff_to_markdown, load_dataset, scan_apk_detailed,
+    diff_to_markdown, load_dataset,
     to_declaration, to_declaration_csv, to_declaration_tsv,
     to_json, to_markdown,
 )
+from .ios import find_lockfiles, scan_any_detailed
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
@@ -77,8 +80,9 @@ def _parse_allow(args, sdks) -> set[str] | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cn-sdk-atlas",
-        description="Detect Chinese third-party SDKs inside an APK or AAB. "
-        "检测 APK/AAB 里集成的国产第三方 SDK。",
+        description="Detect Chinese third-party SDKs inside an APK/AAB "
+        "or an iOS dependency lockfile. "
+        "检测 APK/AAB 或 iOS 依赖清单里集成的国产第三方 SDK。",
     )
     parser.add_argument("--version", action="version",
                         version=f"cn-sdk-atlas {__version__}")
@@ -86,8 +90,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data", help="path to sdks.json (default: bundled dataset)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_scan = sub.add_parser("scan", help="scan an APK/AAB and print a Markdown table")
-    p_scan.add_argument("apk", help="path to .apk or .aab file")
+    p_scan = sub.add_parser(
+        "scan", help="scan an APK/AAB or iOS lockfile "
+                     "(Podfile.lock/Package.resolved/Cartfile.resolved, "
+                     "or a directory containing them)")
+    p_scan.add_argument("apk", help="path to .apk/.aab, iOS lockfile, "
+                                    "or directory with lockfiles")
     p_scan.add_argument("--format",
                         choices=["markdown", "json", "declaration",
                                  "csv", "tsv", "sarif"],
@@ -109,8 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     p_diff = sub.add_parser(
         "diff", help="compare two APK/AAB versions: SDK/permission/domain changes "
                      "(比两个版本多了什么 SDK、权限、写死域名)")
-    p_diff.add_argument("old", help="path to old .apk or .aab file")
-    p_diff.add_argument("new", help="path to new .apk or .aab file")
+    p_diff.add_argument("old", help="path to old .apk/.aab or iOS lockfile/dir")
+    p_diff.add_argument("new", help="path to new .apk/.aab or iOS lockfile/dir")
     p_diff.add_argument("--format", choices=["markdown", "json"],
                         default="markdown")
     p_diff.add_argument("-o", "--output",
@@ -125,7 +133,8 @@ def main(argv: list[str] | None = None) -> int:
     p_sbom = sub.add_parser(
         "sbom", help="export detected SDKs as an SBOM "
                      "(CycloneDX 1.5 / SPDX 2.3 JSON; 导出 SBOM)")
-    p_sbom.add_argument("apk", help="path to .apk or .aab file")
+    p_sbom.add_argument("apk", help="path to .apk/.aab, iOS lockfile, "
+                                    "or directory with lockfiles")
     p_sbom.add_argument("--format", choices=["cyclonedx", "spdx"],
                         default="cyclonedx")
     p_sbom.add_argument("-o", "--output",
@@ -163,13 +172,14 @@ def main(argv: list[str] | None = None) -> int:
     if not apk.exists():
         print(f"error: {_esc(str(apk))} not found", file=sys.stderr)
         return 2
-    inputs = [apk] + ([Path(args.allow_file)] if args.allow_file else [])
+    inputs = _input_files(apk) \
+        + ([Path(args.allow_file)] if args.allow_file else [])
     if args.output and _would_overwrite(args.output, inputs, args.data):
         print(f"error: refusing to overwrite input file {_esc(args.output)}",
               file=sys.stderr)
         return 2
     try:
-        result = scan_apk_detailed(apk, sdks)
+        result = scan_any_detailed(apk, sdks)
     except Exception as e:  # zip 坏了之类的，别甩 traceback 给用户
         print(f"error: failed to read {_esc(str(apk))}: {_esc(str(e))}", file=sys.stderr)
         return 2
@@ -181,13 +191,15 @@ def main(argv: list[str] | None = None) -> int:
     out = {
         "json": lambda: to_json(matches, warnings, unknown, allowed),
         "declaration": lambda: to_declaration(
-            matches, apk.name, warnings, unknown, allowed),
+            matches, apk.name, warnings, unknown, allowed,
+            source_kind=result.kind),
         "csv": lambda: to_declaration_csv(matches, allowed),
         "tsv": lambda: to_declaration_tsv(matches, allowed),
         "sarif": lambda: to_sarif(matches, apk.name, warnings, unknown,
                                   allowed),
     }.get(args.format, lambda: to_markdown(
-        matches, apk.name, warnings, unknown, allowed))()
+        matches, apk.name, warnings, unknown, allowed,
+        source_kind=result.kind))()
     if args.output:
         try:
             Path(args.output).write_text(out, encoding="utf-8")
@@ -203,6 +215,14 @@ def main(argv: list[str] | None = None) -> int:
             for m in matches if m.sdk["id"] not in allowed):
         return 1
     return 0
+
+
+def _input_files(path: Path) -> list[Path]:
+    """输入是目录时，真正被读的是里面的清单文件，-o 保护
+    名单得把它们展开，不然 -o 写回 Podfile.lock 没人拦。"""
+    if path.is_dir():
+        return [path] + find_lockfiles(path)
+    return [path]
 
 
 def _would_overwrite(output, inputs, data) -> bool:
@@ -233,8 +253,8 @@ def _diff(args, sdks) -> int:
         if not f.exists():
             print(f"error: {_esc(str(f))} not found", file=sys.stderr)
             return 2
-    inputs = [old, new] + ([Path(args.allow_file)]
-                            if args.allow_file else [])
+    inputs = _input_files(old) + _input_files(new) \
+        + ([Path(args.allow_file)] if args.allow_file else [])
     if args.output and _would_overwrite(args.output, inputs, args.data):
         print(f"error: refusing to overwrite input file {_esc(args.output)}",
               file=sys.stderr)
@@ -285,12 +305,13 @@ def _sbom(args, sdks) -> int:
     if not apk.exists():
         print(f"error: {_esc(str(apk))} not found", file=sys.stderr)
         return 2
-    if args.output and _would_overwrite(args.output, [apk], args.data):
+    if args.output and _would_overwrite(
+            args.output, _input_files(apk), args.data):
         print(f"error: refusing to overwrite input file {_esc(args.output)}",
               file=sys.stderr)
         return 2
     try:
-        result = scan_apk_detailed(apk, sdks)
+        result = scan_any_detailed(apk, sdks)
     except Exception as e:  # 和 scan 一样，别甩 traceback
         print(f"error: failed to read {_esc(str(apk))}: {_esc(str(e))}",
               file=sys.stderr)

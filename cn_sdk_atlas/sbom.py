@@ -6,9 +6,10 @@ Dependency-Track、Syft、Grype 这类东西吃 CycloneDX/SPDX，
 Gradle/Maven 那边生成的依赖清单拼到一起看。
 
 丑话写在前面：这是指纹匹配的结果，不是构建系统给的依赖
-清单。SDK 的确切版本扫不出来，所以 component 里没有
+清单。APK 指纹扫不出 SDK 的确切版本，component 里就没有
 version 字段——编一个版本号进去，漏洞匹配就会拿假版本
-去对 CVE，比没有更糟。purl 也是 pkg:generic/cn-sdk-atlas/<id>
+去对 CVE，比没有更糟。只有 iOS 依赖清单扫出来的才写
+version，那是锁文件里解析到的真版本。purl 也是 pkg:generic/cn-sdk-atlas/<id>
 这种自家标识，只说明「数据集里这条指纹」，不冒充 Maven
 坐标。置信度和证据放在 properties / annotations 里，
 low 候选也照样进 SBOM，但标着 low，下游自己决定信不信。
@@ -37,10 +38,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _purl(sdk: dict) -> str:
+def _purl(sdk: dict, version: str | None = None) -> str:
     # generic 类型 + 自家命名空间：id 是数据集指纹 id，
-    # 不是任何包仓库里的坐标，别让下游拿去查 Maven
-    return "pkg:generic/cn-sdk-atlas/" + quote(sdk["id"], safe="-._~")
+    # 不是任何包仓库里的坐标，别让下游拿去查 Maven。
+    # version 只在依赖清单给得出时才拼，purl 语法里 @ 后面。
+    purl = "pkg:generic/cn-sdk-atlas/" + quote(sdk["id"], safe="-._~")
+    if version:
+        purl += "@" + quote(version, safe="-._~")
+    return purl
 
 
 def _https(url: str) -> str:
@@ -67,13 +72,15 @@ def to_cyclonedx(matches, apk_name: str = "",
         if s.get("data_types"):
             props.append({"name": "cn-sdk-atlas:data-types",
                           "value": ", ".join(s["data_types"])})
+        sdk_version = getattr(m, "version", None)
         comp = {
             "type": "library",
-            "bom-ref": _purl(s),
+            "bom-ref": _purl(s, sdk_version),
             "supplier": {"name": s["vendor"]},
             "name": s["name_en"],
+            **({"version": sdk_version} if sdk_version else {}),
             "description": s.get("purpose", ""),
-            "purl": _purl(s),
+            "purl": _purl(s, sdk_version),
             "properties": props,
         }
         url = _https(s.get("privacy_url", ""))
@@ -153,9 +160,11 @@ def to_spdx(matches, apk_name: str = "",
                    "; ".join(m.evidence)))
         if s.get("data_types"):
             note += "; data_types=" + ", ".join(s["data_types"])
+        sdk_version = getattr(m, "version", None)
         pkg = {
             "name": s["name_en"],
             "SPDXID": _spdx_id(s["id"]),
+            **({"versionInfo": sdk_version} if sdk_version else {}),
             "supplier": "Organization: " + s["vendor"],
             "downloadLocation": "NOASSERTION",
             "filesAnalyzed": False,
@@ -163,7 +172,7 @@ def to_spdx(matches, apk_name: str = "",
             "externalRefs": [{
                 "referenceCategory": "PACKAGE-MANAGER",
                 "referenceType": "purl",
-                "referenceLocator": _purl(s),
+                "referenceLocator": _purl(s, sdk_version),
             }],
             "annotations": [{
                 "annotationType": "OTHER",
@@ -183,8 +192,9 @@ def to_spdx(matches, apk_name: str = "",
         })
 
     comment = ("Fingerprint match only (cn-sdk-atlas dataset); "
-               "SDK versions are not detected and are omitted. "
-               "指纹匹配结果，SDK 版本扫不出来所以没写，申报前人工核对。")
+               "versions are written only when an iOS lockfile "
+               "pinned them, otherwise omitted. "
+               "指纹匹配结果，版本只有依赖清单给得出时才写，申报前人工核对。")
     warns = _warnings_of(matches, warnings)
     if warns:
         comment += " Warnings: " + " | ".join(warns)

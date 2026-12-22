@@ -3,6 +3,8 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
-0.7.0 新加的都在主 README 里：申报表 `--format csv` / `tsv`
-粘 Excel、SARIF 输出喂 code scanning、还有 `--allow` 放行
-已知 SDK 不让 CI 天天红（照样报、照样申报，只是不触发门禁）。
+0.8.0 新加的在主 README 里：iOS 依赖清单扫描，
+`Podfile.lock` / `Package.resolved` / `Cartfile.resolved`
+丢给 `scan` 就行，目录也行，申报表、SARIF、`--allow`、
+CI 门禁全走同一套，证据带确切版本。0.7.0 的申报表
+`--format csv` / `tsv`、SARIF、`--allow` 也都在主 README。

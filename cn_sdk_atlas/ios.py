@@ -1,0 +1,443 @@
+"""iOS 依赖清单扫描：Podfile.lock / Package.resolved / Cartfile.resolved。
+
+为什么要这个：iOS 那边申报第三方 SDK 一样要填清单，但没有
+apk 给你扫，工程里现成的就是这三份锁文件。它们是构建系统
+解析出来的确切版本，比指纹还硬一点——所以证据里带版本号，
+SBOM 里也能正经写 version（apk 扫的还是没有，不编）。
+
+丑话一样说前面：锁文件证明「解析到了这个版本」，不证明它
+链进了上架的 target。测试 target、macOS target 的依赖也在
+里面；反过来手动拖进工程的 .xcframework、本地路径依赖，
+清单里根本没有。还有 mediation adapter 那种套娃（AnyThink
+的 GDT adapter pod）这里只认 adapter 自己的名字，被它带进来
+的广告 SDK 不会因为 adapter 在就报出来，别指望。
+
+别名表是手攒的 pod 名 / SPM identity / 仓库名，照各家公开
+接入文档写的。没把握的名字宁可不写——写错一个，别人工程里
+同名的无辜库就被报成国产 SDK。JCore、AMapFoundation、
+MOBFoundation 这种共用基础库故意不映射：它在只能说明接了
+这家某个 SDK，分不清哪个。UMCommon 例外给了弱证据（它本身
+带统计），单独出现只报 medium 候选。
+"""
+
+import json
+import re
+from pathlib import Path
+
+from .detector import Match, MatchList, ScanResult, _Warnings
+
+LOCKFILE_NAMES = ("Podfile.lock", "Package.resolved", "Cartfile.resolved")
+
+# 清单正常就几十 KB，16MiB 是给异常文件留的顶，别把一个
+# 误传的视频读进内存当文本解析
+MAX_LOCKFILE_BYTES = 16 * 1024 * 1024
+MAX_LOCKFILES_IN_DIR = 20
+
+# pod 名 / SPM identity / 仓库名 -> 数据集 id。
+# 匹配时大小写和 - _ . 空格都不敏感（Ads-Global、adsglobal、
+# SPM identity 本来就是小写），所以表里按官方写法写就行。
+# 值是 (id, 弱证据?)：弱证据单独出现只给 medium，见 UMCommon。
+_ALIASES = {
+    # 友盟：UMCommon 自带统计，但接推送/分享也会带它进来，
+    # 单独出现分不清，给弱证据；UMPush/UMShare 是实锤
+    "UMCommon": ("umeng-analytics", True),
+    "UMAnalytics": ("umeng-analytics", False),
+    "UMPush": ("umeng-push", False),
+    "UMShare": ("umeng-share", False),
+    "GTSDK": ("getui", False),
+    "JPush": ("jpush", False),
+    "JAnalytics": ("janalytics", False),
+    "JVerification": ("jiguang-verify", False),
+    # 穿山甲国内版 Ads-CN、海外版 Ads-Global，Bytedance-UnionAD 是旧名
+    "Ads-CN": ("pangle", False),
+    "Ads-Global": ("pangle", False),
+    "Bytedance-UnionAD": ("pangle", False),
+    "GDTMobSDK": ("gdt", False),
+    "KSAdSDK": ("kuaishou-ads", False),
+    "BaiduMobAdSDK": ("baidu-mobads", False),
+    "SigmobAd-iOS": ("sigmob", False),
+    "SigmobAd": ("sigmob", False),
+    "MintegralAdSDK": ("mintegral", False),
+    "AnyThinkSDK": ("topon", False),
+    "TradPlusAds": ("tradplus", False),
+    "SensorsAnalyticsSDK": ("sensors", False),
+    "TalkingData": ("talkingdata", False),
+    "TalkingDataSDK": ("talkingdata", False),
+    "GrowingAnalytics": ("growingio", False),
+    "ZhugeAnalytics": ("zhugeio", False),
+    "BaiduMobStat": ("baidu-mobstat", False),
+    "Bugly": ("bugly", False),
+    "WechatOpenSDK": ("wechat", False),
+    "TencentOpenAPI": ("qq-sdk", False),
+    "AlipaySDK-iOS": ("alipay", False),
+    "AlipaySDK": ("alipay", False),
+    "UPPay": ("unionpay", False),
+    "BaiduMapKit": ("baidu-map", False),
+    "BMKLocationKit": ("baidu-location", False),
+    "AMap3DMap": ("amap", False),
+    "AMap2DMap": ("amap", False),
+    "AMapSearch": ("amap", False),
+    "AMapLocation": ("amap-location", False),
+    "QMapKit": ("tencent-map", False),
+    "TencentMapSDK": ("tencent-map", False),
+    "RongCloudIM": ("rongcloud", False),
+    "Hyphenate": ("hyphenate", False),
+    "HyphenateLite": ("hyphenate", False),
+    "EaseIMKit": ("hyphenate", False),
+    "NIMSDK": ("netease-nim", False),
+    "NIMSDK_LITE": ("netease-nim", False),
+    "NIMKit": ("netease-nim", False),
+    "TXIMSDK_Plus_iOS": ("tencent-im", False),
+    "TXIMSDK_TUIKit_iOS": ("tencent-im", False),
+    "AgoraRtcEngine_iOS": ("agora", False),
+    "AgoraRtm_iOS": ("agora", False),
+    "ZegoExpressEngine": ("zego", False),
+    "TXLiteAVSDK_TRTC": ("tencent-trtc", False),
+    "AliyunOSSiOS": ("aliyun-oss", False),
+    "QCloudCOSXML": ("tencent-cos", False),
+    "Qiniu": ("qiniu", False),
+    "GT3Captcha": ("geetest", False),
+    "GT4Captcha": ("geetest", False),
+    "NTESVerifyCode": ("netease-yidun", False),
+    "ShanYanSDK": ("shanyan", False),
+    "CLShanYanSDK": ("shanyan", False),
+    "iflyMSC": ("iflytek", False),
+    "BaiduSpeech": ("baidu-speech", False),
+    "ShareSDK3": ("mob-sharesdk", False),
+    "ShareSDK": ("mob-sharesdk", False),
+    "SecVerify": ("mob-secverify", False),
+    "Weibo_SDK": ("weibo-sdk", False),
+    "SMAntiFraud": ("shumei", False),
+    "TPNS-iOS": ("tpns", False),
+    "TPNS": ("tpns", False),
+}
+
+# SPM/Carthage 里仓库名和 pod 名对不上的，靠 owner/repo 认。
+# 只写有把握的，写错就是把别人的仓库报成国产 SDK。
+_REPO_ALIASES = {
+    "sensorsdata/sa-sdk-ios": ("sensors", False),
+    "rongcloud/rongcloud-im-ios-sdk": ("rongcloud", False),
+}
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.\s]+", "", name).lower()
+
+
+_ALIAS_BY_NORM = {_norm(k): v for k, v in _ALIASES.items()}
+
+
+def _lookup(name: str):
+    """名字（可带 /子规格）-> (sdk id, 弱证据?) 或 None。"""
+    root = name.split("/", 1)[0].strip()
+    return _ALIAS_BY_NORM.get(_norm(root))
+
+
+def _lookup_repo(owner_repo: str):
+    hit = _REPO_ALIASES.get(owner_repo.lower())
+    if hit:
+        return hit
+    return _lookup(owner_repo.rsplit("/", 1)[-1])
+
+
+class _Collector:
+    """把各清单解析出的 (名字, 版本, 证据前缀) 攒成 Match。
+
+    同一 SDK 多份清单都出现就合并证据；版本不一致时警告并
+    把 version 留空——两个版本哪个进了包，清单说了不算，
+    证据里都写着，人自己看。
+    """
+
+    def __init__(self, sdks):
+        self.by_id = {s["id"]: s for s in sdks}
+        self.evidence: dict[str, list[str]] = {}
+        self.versions: dict[str, set[str]] = {}
+        self.warnings = _Warnings()
+
+    def add(self, hit, evidence: str, version: str | None):
+        if not hit:
+            return
+        sdk_id = hit[0]
+        if sdk_id not in self.by_id:
+            # 自定义数据集删了这条，静默跳过，别 KeyError
+            return
+        evs = self.evidence.setdefault(sdk_id, [])
+        if evidence not in evs:
+            evs.append(evidence)
+        if version:
+            self.versions.setdefault(sdk_id, set()).add(version)
+
+    def result(self) -> ScanResult:
+        matches = []
+        for sdk_id, evs in self.evidence.items():
+            versions = self.versions.get(sdk_id, set())
+            version = versions.pop() if len(versions) == 1 else None
+            if len(versions) > 1:
+                self.warnings.append(
+                    f"{sdk_id} 在清单里出现多个版本"
+                    f"（{', '.join(sorted(versions))}），"
+                    "哪个进了上架包请人工确认，version 字段留空。")
+            matches.append(Match(sdk=self.by_id[sdk_id],
+                                 evidence=evs, version=version))
+        matches.sort(key=lambda m: (m.sdk["category"], m.sdk["id"]))
+        return ScanResult(matches=matches,
+                          warnings=self.warnings.finish(),
+                          permissions_known=False, kind="lockfile")
+
+
+def _read_lockfile(path: Path) -> str:
+    size = path.stat().st_size
+    if size > MAX_LOCKFILE_BYTES:
+        raise ValueError(
+            f"{path.name} is {size} bytes, too big for a lockfile "
+            f"(cap {MAX_LOCKFILE_BYTES}); refusing to parse")
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        # 清单里混了非 utf-8 字节就不是正经清单，别 replace
+        # 之后把乱码当名字匹配
+        raise ValueError(f"{path.name}: not valid UTF-8 text, "
+                         "doesn't look like a lockfile") from None
+
+
+# Podfile.lock 的 PODS 段：顶层条目 2 空格缩进，
+# 子规格和它的依赖 4 空格。只认顶层，子规格的根 pod
+# 本来就会以顶层条目出现（或本身就是顶层条目带 /子规格）。
+_POD_LINE = re.compile(r"^  - (.+?) \(([^)]+)\)(:)?\s*$")
+_POD_DEP_LINE = re.compile(r"^  - ([^(\s]+)")
+
+
+def _parse_podfile(text: str, col: _Collector, name: str):
+    lines = text.splitlines()
+    sections: dict[str, list[str]] = {}
+    current = None
+    for line in lines:
+        if line and not line[0].isspace() and line.rstrip().endswith(":"):
+            current = line.rstrip()[:-1]
+            sections.setdefault(current, [])
+        elif current is not None:
+            sections[current].append(line)
+    if "PODS" not in sections:
+        raise ValueError(
+            f"{name}: no PODS section, doesn't look like Podfile.lock")
+    # DEPENDENCIES 是 Podfile 里直接写的，标出来：直接依赖和
+    # 被别人带进来的传递依赖，申报时心里有数程度不一样
+    direct = set()
+    for line in sections.get("DEPENDENCIES", []):
+        m = _POD_DEP_LINE.match(line)
+        if m:
+            direct.add(_norm(m.group(1).split("/", 1)[0]))
+    for line in sections["PODS"]:
+        m = _POD_LINE.match(line)
+        if not m:
+            continue
+        pod, version = m.group(1), m.group(2)
+        hit = _lookup(pod)
+        if not hit:
+            continue
+        kind = "pod-shared" if hit[1] else "pod"
+        ev = f"{kind}:{pod}@{version}"
+        if _norm(pod.split("/", 1)[0]) in direct:
+            ev += " (direct)"
+        col.add(hit, ev, version)
+
+
+def _parse_package_resolved(text: str, col: _Collector, name: str):
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{name}: not valid JSON ({e}), "
+                         "doesn't look like Package.resolved") from None
+    pins = None
+    if isinstance(doc, dict):
+        if isinstance(doc.get("pins"), list):
+            pins = doc["pins"]                    # v2 / v3
+        elif isinstance(doc.get("object"), dict) \
+                and isinstance(doc["object"].get("pins"), list):
+            pins = doc["object"]["pins"]          # v1
+    if pins is None:
+        raise ValueError(f"{name}: no pins list, "
+                         "doesn't look like Package.resolved")
+    for pin in pins:
+        if not isinstance(pin, dict):
+            continue
+        identity = pin.get("identity") or pin.get("package") or ""
+        location = pin.get("location") or pin.get("repositoryURL") or ""
+        state = pin.get("state") if isinstance(pin.get("state"), dict) \
+            else {}
+        version = state.get("version") or None
+        hit = _lookup(identity) if identity else None
+        if not hit and location:
+            # location 形如 https://github.com/owner/repo(.git)
+            path = re.sub(r"\.git/?$", "", location.rstrip("/"))
+            parts = [p for p in path.split("/") if p]
+            if len(parts) >= 2:
+                hit = _lookup_repo("/".join(parts[-2:]))
+        if not hit:
+            continue
+        label = identity or location.rsplit("/", 1)[-1]
+        if version:
+            ev = f"spm:{label}@{version}"
+        elif state.get("branch"):
+            ev = f"spm:{label}@branch:{state['branch']}"
+        elif state.get("revision"):
+            ev = f"spm:{label}@rev:{str(state['revision'])[:12]}"
+        else:
+            ev = f"spm:{label}"
+        col.add(hit, ev, version if isinstance(version, str) else None)
+
+
+_CARTFILE_LINE = re.compile(
+    r'^(github|git|binary)\s+"([^"]+)"(?:\s+"([^"]*)")?\s*$')
+
+
+def _parse_cartfile(text: str, col: _Collector, name: str):
+    parsed = skipped = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _CARTFILE_LINE.match(line)
+        if not m:
+            skipped += 1
+            continue
+        parsed += 1
+        source, target, version = m.group(1), m.group(2), m.group(3)
+        if source == "github":
+            hit = _lookup_repo(target)
+            label = target
+        elif source == "git":
+            path = re.sub(r"\.git/?$", "", target.rstrip("/"))
+            parts = [p for p in path.split("/") if p]
+            hit = _lookup_repo("/".join(parts[-2:])) \
+                if len(parts) >= 2 else None
+            label = "/".join(parts[-2:]) if len(parts) >= 2 else target
+        else:  # binary: URL 指向一个 JSON，文件名常就是 SDK 名
+            stem = target.rstrip("/").rsplit("/", 1)[-1]
+            stem = re.sub(r"\.(json|zip)$", "", stem, flags=re.I)
+            hit = _lookup(stem)
+            label = stem
+        if hit:
+            ev = f"carthage:{label}" + (f"@{version}" if version else "")
+            col.add(hit, ev, version or None)
+    if parsed == 0:
+        raise ValueError(f"{name}: no github/git/binary lines, "
+                         "doesn't look like Cartfile.resolved")
+    if skipped:
+        col.warnings.append(
+            f"{name}: {skipped} 行认不出来已跳过，"
+            "清单可能不完整。unparsed lines skipped")
+
+
+_PARSERS = {
+    "Podfile.lock": _parse_podfile,
+    "Package.resolved": _parse_package_resolved,
+    "Cartfile.resolved": _parse_cartfile,
+}
+
+
+def lockfile_kind(path: str | Path) -> str | None:
+    """靠文件名认清单种类，认不出返回 None。"""
+    return Path(path).name if Path(path).name in _PARSERS else None
+
+
+def _sniff_kind(path: Path) -> str | None:
+    """文件名对不上时靠内容认：改过名的清单也该能扫，
+    但 zip（apk）别误认，先看魔数。"""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(65536)
+    except OSError:
+        return None
+    if head.startswith(b"PK\x03\x04"):
+        return None
+    try:
+        text = head.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    stripped = text.lstrip()
+    if stripped.startswith("{") and '"pins"' in text:
+        return "Package.resolved"
+    if re.search(r"^PODS:\s*$", text, re.M) \
+            and re.search(r"^DEPENDENCIES:\s*$", text, re.M):
+        return "Podfile.lock"
+    lines = [ln.strip() for ln in text.splitlines()
+             if ln.strip() and not ln.strip().startswith("#")]
+    if lines and all(_CARTFILE_LINE.match(ln) for ln in lines):
+        return "Cartfile.resolved"
+    return None
+
+
+def find_lockfiles(directory: str | Path) -> list[Path]:
+    """目录里找三份清单。Package.resolved 常埋在
+    *.xcworkspace/xcshareddata/swiftpm/ 底下，所以往下找几层；
+    Pods/.build/DerivedData 里的是生成物，跳过，扫了只会重复报。"""
+    root = Path(directory)
+    found: list[Path] = []
+    skip = {"Pods", ".build", "DerivedData", "node_modules", ".git"}
+    stack = [(root, 0)]
+    visited = 0
+    while stack:
+        cur, depth = stack.pop()
+        visited += 1
+        if visited > 5000:
+            break  # 拿 home 目录当工程扫也不该把整棵树走完
+        try:
+            entries = sorted(cur.iterdir())
+        except OSError:
+            continue
+        for e in entries:
+            if e.is_dir() and not e.is_symlink():
+                if e.name not in skip and depth < 4:
+                    stack.append((e, depth + 1))
+            elif e.is_file() and e.name in _PARSERS:
+                found.append(e)
+    return sorted(found)
+
+
+def scan_lockfile_detailed(path: str | Path,
+                           sdks: list[dict]) -> ScanResult:
+    """扫一份 iOS 依赖清单。种类靠文件名认，改过名靠内容认；
+    都认不出、或内容根本不像清单，抛 ValueError，别静默报空。"""
+    p = Path(path)
+    kind = lockfile_kind(p) or _sniff_kind(p)
+    if kind is None:
+        raise ValueError(
+            f"{p.name}: not a Podfile.lock / Package.resolved / "
+            "Cartfile.resolved (by name or content)")
+    col = _Collector(sdks)
+    _PARSERS[kind](_read_lockfile(p), col, p.name)
+    return col.result()
+
+
+def scan_lockfile(path: str | Path, sdks: list[dict]) -> MatchList:
+    result = scan_lockfile_detailed(path, sdks)
+    return MatchList(result.matches, result.warnings,
+                     result.unknown_prefixes)
+
+
+def scan_any_detailed(path: str | Path, sdks: list[dict],
+                      collect_domains: bool = False) -> ScanResult:
+    """scan 的统一入口：目录就合并扫里面的 iOS 清单，
+    清单文件扫清单，其余按 APK/AAB 扫。"""
+    from .detector import scan_apk_detailed
+    p = Path(path)
+    if p.is_dir():
+        files = find_lockfiles(p)
+        if not files:
+            raise ValueError(
+                f"{p}: no Podfile.lock / Package.resolved / "
+                "Cartfile.resolved found in directory")
+        col = _Collector(sdks)
+        if len(files) > MAX_LOCKFILES_IN_DIR:
+            col.warnings.append(
+                f"目录里找到 {len(files)} 份清单，只扫前 "
+                f"{MAX_LOCKFILES_IN_DIR} 份，结果可能不完整。")
+            files = files[:MAX_LOCKFILES_IN_DIR]
+        for f in files:
+            _PARSERS[f.name](_read_lockfile(f), col, f.name)
+        return col.result()
+    if lockfile_kind(p) or _sniff_kind(p):
+        return scan_lockfile_detailed(p, sdks)
+    return scan_apk_detailed(p, sdks, collect_domains=collect_domains)

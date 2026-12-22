@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，下面有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -28,6 +28,8 @@ https://nocoe-ohayo.github.io/cn-sdk-atlas/
 pip install cn-sdk-atlas
 cn-sdk-atlas scan your-app.apk
 cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
+cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.resolved 也行
+cn-sdk-atlas scan ios-app/       # 丢目录，里面的清单合并扫
 cn-sdk-atlas --version
 ```
 
@@ -142,7 +144,7 @@ cn-sdk-atlas sbom app.apk -o sbom.json           # 写文件
 
 每个检出的 SDK 是一个 component / package：名称、厂商、purl（`pkg:generic/cn-sdk-atlas/<id>` 这种自家标识，不冒充 Maven 坐标）、置信度和证据（CycloneDX 放 properties，SPDX 放 annotations）。low 候选也进，但标着 low。数据集里没有的未知包前缀不进 components，连是谁都不知道，造一个出来是撒谎，只记在 metadata 里。没检出就输出合法的空 SBOM，exit 0，不报错，CI 里存档不用特判。
 
-版本字段没有。SDK 的确切版本指纹扫不出来，编一个进去，下游拿假版本对 CVE，比没有更糟。Dependency-Track 那类工具吃这份 SBOM 没问题，但它本质还是指纹匹配的结果，不是构建系统给的依赖清单，别当实锤用。当库用就是 `to_cyclonedx(matches, "app.apk")` / `to_spdx(...)`。
+版本字段看来源。apk 指纹扫不出确切版本，就不写，编一个进去下游拿假版本对 CVE，比没有更糟。iOS 清单扫的带真版本（锁文件里解析到的），SBOM 里就正经写上。Dependency-Track 那类工具吃这份 SBOM 没问题，但它本质还是指纹匹配的结果，不是构建系统给的依赖清单，别当实锤用。当库用就是 `to_cyclonedx(matches, "app.apk")` / `to_spdx(...)`。
 
 ## 喂给 code scanning：sarif
 
@@ -153,6 +155,27 @@ cn-sdk-atlas scan app.apk --format sarif -o results.sarif
 ```
 
 level 按置信度分。high 是 error，medium 是 warning，low 候选只是 note。共用 meta-key 的候选不配吓人。未知包前缀也进，note 级、单独一条规则，意思是「去看看这是啥」，不是结论。扫描警告进 notifications，半个包没扫到不能在 code scanning 上装一片绿。allowlist 的 SDK 带 suppressions 标记，alert 还在，只是标了已确认接受。当库用是 `to_sarif(matches, "app.apk")`。
+
+## iOS 那边：扫依赖清单
+
+iOS 申报第三方 SDK 一样要填清单，但没有 apk 给你扫。工程里现成的是三份锁文件，丢给它就行：
+
+```bash
+cn-sdk-atlas scan Podfile.lock                    # CocoaPods
+cn-sdk-atlas scan Package.resolved                # SPM，v1/v2/v3 都认
+cn-sdk-atlas scan Cartfile.resolved               # Carthage
+cn-sdk-atlas scan ios-app/                        # 目录：三份清单合并扫，xcworkspace 里埋着的 Package.resolved 也找得到
+cn-sdk-atlas scan Podfile.lock --format declaration   # 申报表照样出
+cn-sdk-atlas scan Podfile.lock --format sarif -o results.sarif
+cn-sdk-atlas scan Podfile.lock --fail-on high --allow jpush   # 门禁和放行跟 apk 一套
+cn-sdk-atlas diff old/Podfile.lock new/Podfile.lock   # 清单也能 diff，版本升了也报
+```
+
+输出跟 apk 扫的长得一样，证据换成 `pod:Ads-Global@6.2.0.6 (direct)` 这种，带确切版本，`(direct)` 是 Podfile 里直接写的、没标的是被别人带进来的传递依赖。置信度 high——锁文件是构建系统解析出来的，构建图里真有它。63 个 SDK 里 50 个有 iOS 别名（pod 名 / SPM identity / 仓库名，手攒的，在 `cn_sdk_atlas/ios.py` 里），剩下的要么没 iOS 版（厂商推送、加固那批），要么我没把握它 pod 叫啥，宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
+
+丑话三句。第一，清单证明解析到了这个版本，不证明它链进了上架的 target，测试 target、macOS target 的依赖也在里面，申报前确认它真在出货的包里。第二，手动拖进工程的 `.xcframework`、本地路径依赖，清单里没有，扫不到。第三，mediation adapter 是套娃，`AnyThinkSDK` 在只能报 TopOn，它带进来的 GDT adapter 里那份优量汇不会跟着报出来。还有 `UMCommon` 这种共用基础库，接推送也会带进来，单独出现只报 medium 候选，不实锤友盟统计；`JCore`、`AMapFoundation` 这种分不清接的是哪个的，干脆不映射。普通开源库（Alamofire 那种）不进未知候选，不然全是噪音。清单坏了、或者根本不是清单，直接报错 exit 2，不静默给你一份空结果。
+
+当库用是 `scan_lockfile("Podfile.lock", load_dataset())`，或者 `scan_any_detailed(path, sdks)` 不管丢的是 apk、清单还是目录都行。
 
 ## 先把丑话说前面
 
@@ -211,7 +234,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 200 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 225 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

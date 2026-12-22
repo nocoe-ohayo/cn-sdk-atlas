@@ -27,3 +27,13 @@ small things that bite: don't use a too-wide prefix (`com.tencent`
 matches half of tencent), the same prefix can't sit on two sdks
 (a test catches that), and `data_types` should only be what the
 sdk's own privacy doc claims — unsure, write less.
+
+## ios lockfile aliases
+
+`scan` also reads `Podfile.lock` / `Package.resolved` /
+`Cartfile.resolved`. the alias table (pod name / spm identity /
+repo -> sdk id) lives in `cn_sdk_atlas/ios.py`, not the dataset.
+adding one: same rule as fingerprints, link the vendor's
+integration doc showing that exact pod/package name. shared
+base pods (`JCore`, `AMapFoundation`, `MOBFoundation`) stay
+unmapped on purpose — they don't say which sdk was integrated.

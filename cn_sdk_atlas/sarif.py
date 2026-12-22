@@ -68,6 +68,9 @@ def to_sarif(matches, apk_name: str = "",
         # 数据集里 id 唯一，不会出现两条同 id 检出打架
         rules.setdefault(s["id"], _rule_for(m))
         props = {
+            # 版本只有 iOS 依赖清单扫得出来，没有就不写
+            **({"version": m.version} if getattr(m, "version", None)
+               else {}),
             "confidence": m.confidence,
             "confidence_label": m.confidence_label,
             "evidence": list(m.evidence),
