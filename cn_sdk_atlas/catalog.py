@@ -55,10 +55,17 @@ def sdk_aliases(sdk_id: str) -> dict:
              for combo, sid in _UNITY_COMBOS if sid == sdk_id]
     unity += [(token, False) for token, sid
               in _BRAND_TOKENS.items() if sid == sdk_id]
+    # 桌面没有精确别名表，跟 unity 同一套品牌词/组合
+    desktop = [(token, False) for token, sid
+               in _BRAND_TOKENS.items() if sid == sdk_id]
+    desktop += [("+".join(sorted(combo)), False)
+                for combo, sid in _UNITY_COMBOS
+                if sid == sdk_id]
     return {"ios": sorted(ios), "gradle": sorted(gradle),
             "pub": sorted(pub), "npm": sorted(npm),
             "harmony": sorted(harmony),
-            "unity": sorted(set(unity))}
+            "unity": sorted(set(unity)),
+            "desktop": sorted(set(desktop))}
 
 
 def _norm(text: str) -> str:
@@ -141,6 +148,13 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
             if aliases["unity"]
             else "没登记品牌词，UPM 包名认不出"
                  "（EDM4U 坐标/pod 名照上面两张表）",
+        "桌面 nuget/vcpkg/conan": "品牌词/组合 " + "、".join(
+            n for n, _ in aliases["desktop"])
+            + "（包名带独立词段才 high，子串沾边 medium；"
+              "服务端 API 客户端也会命中，自己分）"
+            if aliases["desktop"]
+            else "没登记品牌词，.csproj/vcpkg.json/"
+                 "conanfile 认不出",
         "androidmanifest 源码": "组件类名靠包名前缀认："
             + "、".join(sdk["package_prefixes"])
             + "；meta-key " + "、".join(sdk["meta_data_keys"])

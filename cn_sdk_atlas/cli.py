@@ -18,6 +18,7 @@
     python -m cn_sdk_atlas scan app/src/main/AndroidManifest.xml  # 源码 manifest 也行，组件/meta-key/权限
     python -m cn_sdk_atlas scan MyApp.xcodeproj/  # Xcode 工程也行，SPM 引用和 framework 引用
     python -m cn_sdk_atlas scan maven_install.json  # Bazel 也行，MODULE.bazel/WORKSPACE 声明版也行
+    python -m cn_sdk_atlas scan MyApp.csproj        # 桌面也行，packages.lock.json/vcpkg.json/conanfile.txt 都行
     python -m cn_sdk_atlas scan my-app/             # 目录：清单+本地库合并扫
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
@@ -64,6 +65,7 @@ from .r8mapping import find_mapping_files
 from .srcmanifest import find_manifest_files
 from .xcodeproj import find_pbxproj_files
 from .bazel import find_bazel_files
+from .desktop import find_desktop_files
 from .ios import find_lockfiles, scan_any_detailed
 from .declared import (build_fixed_declaration, check_declared,
                        check_policy, check_to_json,
@@ -152,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
                      "AndroidManifest.xml, "
                      "*.xcodeproj/project.pbxproj, Bazel "
                      "maven_install.json/MODULE.bazel/WORKSPACE, "
+                     "desktop *.csproj/packages.lock.json/"
+                     "packages.config/vcpkg.json/conanfile.txt/.py, "
                      "a baseline "
                      "snapshot .json from scan --format json "
                      "--permissions, or a directory "
@@ -489,7 +493,8 @@ def _input_files(path: Path) -> list[Path]:
             + find_mapping_files(path) \
             + find_manifest_files(path) \
             + find_pbxproj_files(path) \
-            + find_bazel_files(path)
+            + find_bazel_files(path) \
+            + find_desktop_files(path)
     return [path]
 
 

@@ -744,6 +744,12 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
     from .bazel import (MAX_BAZEL_FILES_IN_DIR, bazel_kind,
                         find_bazel_files, scan_bazel_detailed)
     from .bazel import _sniff_kind as _bazel_sniff
+    from .desktop import (MAX_DESKTOP_IN_DIR, desktop_kind,
+                          find_desktop_files,
+                          parse_cpm_versions,
+                          scan_desktop_detailed)
+    from .desktop import _read_desktop_file
+    from .desktop import _sniff_kind as _desktop_sniff
     p = Path(path)
     if p.is_dir() and p.name.endswith(".xcodeproj") \
             and (p / "project.pbxproj").is_file():
@@ -770,6 +776,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         manifest_files = find_manifest_files(p)
         pbxproj_files = find_pbxproj_files(p)
         bazel_files = find_bazel_files(p)
+        desktop_files = find_desktop_files(p)
         if unity_files:
             # Unity 工程：Library/Temp 是生成缓存，里面的
             # PackageCache 副本/aar 跟 manifest 重复报；
@@ -796,12 +803,15 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                              if not _in_unity_cache(f)]
             bazel_files = [f for f in bazel_files
                            if not _in_unity_cache(f)]
+            desktop_files = [f for f in desktop_files
+                             if not _in_unity_cache(f)]
         if not ios_files and not dep_files and not cross_files \
                 and not oh_manifests and not har_files \
                 and not unity_files \
                 and not archives and not ios_bundles \
                 and not mapping_files and not manifest_files \
-                and not pbxproj_files and not bazel_files:
+                and not pbxproj_files and not bazel_files \
+                and not desktop_files:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
@@ -814,7 +824,9 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 "R8 mapping.txt/seeds.txt / "
                 "src/**/AndroidManifest.xml / "
                 "*.xcodeproj/project.pbxproj / "
-                "maven_install.json/MODULE.bazel/WORKSPACE)")
+                "maven_install.json/MODULE.bazel/WORKSPACE / "
+                "*.csproj/packages.lock.json/vcpkg.json/"
+                "conanfile.txt)")
         result = None
         if ios_files or dep_files or cross_files or oh_manifests \
                 or unity_files:
@@ -906,6 +918,22 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         # 文件名、版本对不上留空警告。mapping/seeds 也走
         # 这条，证据标父目录名——几份 flavor 的 mapping
         # 全叫 mapping.txt，光标文件名分不清是哪份
+        # .NET 集中版本管理：props 里的版本号给没写版本
+        # 的 csproj 补上，props 本身不算集成证据（扫到
+        # 它时只出警告不报 SDK，见 desktop.py）
+        cpm_versions = {}
+        for f in desktop_files:
+            if f.name == "Directory.Packages.props":
+                try:
+                    cpm_versions.update(parse_cpm_versions(
+                        _read_desktop_file(f), f.name))
+                except Exception:
+                    pass  # 坏 props 扫到它时自己会报警告
+
+        def _scan_desktop(f, sdks, _cpm=cpm_versions):
+            return scan_desktop_detailed(
+                f, sdks, cpm_versions=_cpm)
+
         local = [(f, scan_archive_detailed, "archive", f.name)
                  for f in archives[:MAX_ARCHIVES_IN_DIR]] + \
             [(f, scan_ios_binary_detailed, "iosbin", f.name)
@@ -922,7 +950,10 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
               f"{f.parent.name}/{f.name}")
              for f in pbxproj_files[:MAX_PBXPROJ_IN_DIR]] + \
             [(f, scan_bazel_detailed, "bazel", f.name)
-             for f in bazel_files[:MAX_BAZEL_FILES_IN_DIR]]
+             for f in bazel_files[:MAX_BAZEL_FILES_IN_DIR]] + \
+            [(f, _scan_desktop, "desktop",
+              f"{f.parent.name}/{f.name}")
+             for f in desktop_files[:MAX_DESKTOP_IN_DIR]]
         warns = []
         if mapping_files:
             # build 产物可能是上次构建剩下的，跟当前代码/
@@ -942,6 +973,11 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
             warns.append(
                 f"目录里找到 {len(bazel_files)} 份 Bazel "
                 f"依赖文件，只扫前 {MAX_BAZEL_FILES_IN_DIR} "
+                "份，结果可能不完整。")
+        if len(desktop_files) > MAX_DESKTOP_IN_DIR:
+            warns.append(
+                f"目录里找到 {len(desktop_files)} 份桌面"
+                f"依赖文件，只扫前 {MAX_DESKTOP_IN_DIR} "
                 "份，结果可能不完整。")
         if len(pbxproj_files) > MAX_PBXPROJ_IN_DIR:
             warns.append(
@@ -1001,6 +1037,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_pbxproj_detailed(p, sdks)
     if bazel_kind(p):
         return scan_bazel_detailed(p, sdks)
+    if desktop_kind(p):
+        return scan_desktop_detailed(p, sdks)
     if mapping_kind(p):
         # usage.txt 也在这条：scan_mapping_detailed
         # 会明确拒绝它，别让它掉进 apk 扫描报个怪错
@@ -1034,4 +1072,6 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_pbxproj_detailed(p, sdks)
     if _bazel_sniff(p):
         return scan_bazel_detailed(p, sdks)
+    if _desktop_sniff(p):
+        return scan_desktop_detailed(p, sdks)
     return scan_apk_detailed(p, sdks, collect_domains=collect_domains)

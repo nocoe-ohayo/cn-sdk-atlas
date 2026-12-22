@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。桌面工程扫 `.csproj`、`packages.lock.json`、`vcpkg.json`、`conanfile.txt`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -67,6 +67,7 @@ cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.
 cn-sdk-atlas scan MyApp.xcodeproj/  # Xcode 工程，SPM 引用和手动拖的 framework 引用
 cn-sdk-atlas scan gradle.lockfile  # Android 依赖，build.gradle/libs.versions.toml/pom.xml 也行
 cn-sdk-atlas scan maven_install.json  # Bazel 钉版，MODULE.bazel/WORKSPACE 声明版也行
+cn-sdk-atlas scan MyApp.csproj        # 桌面 .NET，packages.lock.json/vcpkg.json/conanfile.txt 也行
 cn-sdk-atlas scan app/src/main/AndroidManifest.xml  # 源码 manifest，组件/meta-key/权限
 cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内容认
 cn-sdk-atlas scan app.ipa        # iOS 包，embedded framework 逐个认
@@ -321,6 +322,37 @@ cn-sdk-atlas scan my-app/              # 目录里跟其它清单合并
 丑话一句：`maven_install` 是整个仓库共用的依赖池，testonly 目标、别的平台用的都在里面，钉版文件里还有传递依赖，分不清哪个进了上架包，申报前自己对。BUILD 文件里 `@maven//:cn_jiguang_sdk_jpush` 这种 label 不认，下划线拼的坐标拆不回去，猜错就是误报；`http_archive` 直接拉的 aar 也不认。
 
 当库用是 `scan_bazel("maven_install.json", load_dataset())`。
+
+
+## 桌面那边：NuGet / vcpkg / Conan
+
+Windows/macOS 桌面 app 接国产 SDK 不走 Gradle 和 CocoaPods。.NET 的依赖在 `.csproj` 的 `PackageReference` 里，锁文件是 `packages.lock.json`，老工程还有 `packages.config`；C++ 那边是 `vcpkg.json` 和 `conanfile.txt`/`.py`。这几份都认：
+
+```bash
+cn-sdk-atlas scan MyApp.csproj        # PackageReference，.fsproj/.vbproj 也行
+cn-sdk-atlas scan packages.lock.json  # NuGet 锁文件，确切版本，最硬
+cn-sdk-atlas scan vcpkg.json          # C++ vcpkg，conanfile.txt/.py 也行
+cn-sdk-atlas scan my-app/             # 目录里跟其它清单合并
+```
+
+真输出节选，拿一个合成 csproj 跑的（版本是它往上找到 `Directory.Packages.props` 补的）：
+
+```markdown
+## SDK scan: App.csproj
+
+Detected 2 SDK(s). / 共检测到 2 个 SDK。
+
+| SDK | Vendor / 厂商 | Category / 类别 | Confidence | Evidence / 证据 | Data types / 数据类型 |
+|---|---|---|---|---|---|
+| Bugly 崩溃 (Tencent Bugly) | 深圳市腾讯计算机系统有限公司（腾讯） | crash | high | nuget:Tencent.Bugly@2.6.1, nuget:MyBuglyWrapper@0.1.0 | device_id, crash_log, device_model |
+| 微信开放平台 (WeChat Open SDK) | 深圳市腾讯计算机系统有限公司（腾讯） | social | high | nuget:WeChatSDK@1.0.0 | social_account, payment |
+```
+
+丑话三句。第一，没有核实过的桌面精确别名表，跟 Unity/鸿蒙一个口径按包名品牌词认：带独立品牌词段（`Tencent.Bugly`、`WeChatSDK` 这种驼峰也拆）报 high，只是子串沾边（`mybuglywrapper`）只给 medium，第三方封装包也会被报，申报前看一眼它到底是啥。第二，桌面包管理器里躺着不少服务端 API 客户端，极光/个推那种在服务器上调推送接口的库，名字跟客户端 SDK 一样，但不进客户端、不收集设备数据，申报时分清是哪种，工具分不出来，警告里每次都提醒。第三，测试工程（`IsTestProject`/引用了测试 SDK）、`packages.config` 的 `developmentDependency`、vcpkg 的 host 依赖、Conan 的 build/tool/test_requires 都不进上架包，只给 medium。
+
+`Directory.Packages.props` 是 .NET 集中版本管理，只有版本号没有引用，单独扫它不报 SDK——版本目录里写了不等于真引用了；扫工程目录时它给没写版本的 `PackageReference` 补版本，单扫 csproj 也会往上找。NuGet 版本区间 `[1.0,2.0)`、浮动版本照实写进证据，version 留空。Conan 引用里的 `@user/channel` 是私有仓库名，不进证据。
+
+当库用是 `scan_desktop("MyApp.csproj", load_dataset())`。
 
 
 ## 本地 aar/jar：打开本体扫

@@ -199,7 +199,12 @@ class Match:
         if kinds & {"pod", "spm", "carthage", "gradle", "maven",
                     "pub", "npm", "ohpm", "upm", "edm4u",
                     "edm4u-pod", "podfile", "package-swift",
-                    "cartfile", "pbxproj-spm", "bazel"}:
+                    "cartfile", "pbxproj-spm", "bazel",
+                    "nuget", "vcpkg", "conan"}:
+            # nuget/vcpkg/conan 是桌面包名带独立品牌词段
+            # 命中，跟 upm/ohpm 一个口径；子串沾边走
+            # *-name，测试/host/build 依赖走 *-test/
+            # *-host/*-build，都只给 medium
             # podfile/package-swift/cartfile 是声明版：
             # 直接依赖写在那儿，跟 build.gradle/pubspec.yaml
             # 声明一个硬度；版本是约束不是确切值，证据里
@@ -233,7 +238,10 @@ class Match:
                         "static-lib-name", "dylib-name",
                         "pbxproj-spm-shared",
                         "pbxproj-spm-test",
-                        "bazel-shared"}) >= 2:
+                        "bazel-shared",
+                        "nuget-name", "nuget-test",
+                        "vcpkg-name", "vcpkg-host",
+                        "conan-name", "conan-build"}) >= 2:
             return "high"
         return "medium"
 
@@ -270,6 +278,8 @@ class Match:
                 return "high（Gradle/Maven 依赖清单命中）"
             if "bazel" in kinds:
                 return "high（Bazel Maven 依赖清单命中）"
+            if kinds & {"nuget", "vcpkg", "conan"}:
+                return "high（桌面依赖清单命中）"
             if kinds & {"pub", "npm"}:
                 return "high（Flutter/RN 依赖清单命中）"
             if "ohpm" in kinds:
@@ -318,6 +328,10 @@ class Match:
             return "medium（仅鸿蒙包名沾品牌词，请人工确认是啥）"
         if kinds == {"upm-name"}:
             return "medium（仅 Unity 包名沾品牌词，请人工确认是啥）"
+        if kinds & {"nuget-name", "vcpkg-name", "conan-name"}:
+            return "medium（仅桌面包名沾品牌词，请人工确认是啥）"
+        if kinds & {"nuget-test", "vcpkg-host", "conan-build"}:
+            return "medium（仅测试/host/build 依赖里声明，不进上架包，申报前请剔除）"
         if kinds & {"edm4u-shared", "edm4u-pod-shared"}:
             return "medium（仅共用基础库命中，请人工确认接的是哪个）"
         if kinds == {"abc"}:
@@ -2020,7 +2034,10 @@ _LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage",
                    "ohpm", "ohpm-name", "ohpm-dev",
                    "pbxproj-spm", "pbxproj-spm-shared",
                    "pbxproj-spm-test", "bazel",
-                   "bazel-shared"}
+                   "bazel-shared",
+                   "nuget", "nuget-name", "nuget-test",
+                   "vcpkg", "vcpkg-name", "vcpkg-host",
+                   "conan", "conan-name", "conan-build"}
 
 
 def _is_lockfile_scan(matches, source_kind: str | None) -> bool:

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cn-sdk-atlas"
-version = "0.30.0"
-description = "which chinese sdks are inside an apk/aab/ipa, a lockfile (cocoapods/gradle/flutter/npm) or a local aar/jar/xcframework? fingerprint list + declaration table"
+version = "0.31.0"
+description = "which chinese sdks are inside an apk/aab/ipa, a lockfile (cocoapods/gradle/flutter/npm/nuget/vcpkg/conan) or a local aar/jar/xcframework? fingerprint list + declaration table"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 # SPDX 表达式，setuptools>=77 才认；LICENSE 文件靠 license-files 一起进包
@@ -21,7 +21,8 @@ keywords = ["android", "apk", "aab", "sdk", "privacy", "fingerprint",
             "ohpm", "hap", "unity", "upm", "edm4u",
             "r8", "proguard", "mapping", "podfile",
             "package-swift", "cartfile", "androidmanifest",
-            "xcodeproj", "pbxproj", "bazel", "maven-install"]
+            "xcodeproj", "pbxproj", "bazel", "maven-install",
+            "nuget", "csproj", "vcpkg", "conan", "desktop"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
