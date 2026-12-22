@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。申报表填完还能拿 `check` 跟扫出来的对一遍账。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。申报表填完还能拿 `check` 跟扫出来的对一遍账。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -333,6 +333,22 @@ cn-sdk-atlas privacy app.ipa --format json      # 给程序吃
 
 丑话：这是草稿不是结论。数据类型来自数据集登记、指纹来自公开文档，都没逐个 SDK 实测验证过；是否与用户身份关联、是否共享、是否必需、能否删除，包里看不出来，输出里一律列成「必须自己确认」，不替你填。你自己代码收集的数据也不在里面，标签填的是整个 app。
 
+## 一堆包一起对：matrix
+
+diff 是两个版本。实际发版经常是一堆：免费版/付费版、几个渠道包、Android 和 iOS、鸿蒙再来一份。挨个 scan 再人肉对表，漏看一个渠道包里多塞的广告 SDK 就是申报事故。一次摆成表：
+
+```bash
+cn-sdk-atlas matrix free.apk paid.apk app.ipa entry.hap
+cn-sdk-atlas matrix *.apk --only-diff            # 只看不一样的行
+cn-sdk-atlas matrix free.apk paid.apk --forbid alipay   # 哪个包都不许有，CI 门禁
+cn-sdk-atlas matrix a.apk b.apk --expect bugly   # 每个包都必须有，丢了 exit 1
+cn-sdk-atlas matrix a.apk b.ipa --format csv     # 粘 Excel，json 也行
+```
+
+输入跟 scan 一套，包、清单、目录混着来都行。格子里是置信度，有确切版本带 `@版本`，`—` 是没检出。表下面还有每个输入收集的数据类型并集——哪个渠道包多收了位置，一眼能看出来。同名文件（两个目录各一份 `Podfile.lock`）自动带父目录区分。一个输入扫不了整份报错 exit 2，不给你缺一列的矩阵装干净。
+
+门禁口径：low 候选不算「有」，满足不了 `--expect`，也不触发 `--forbid`，但格子里照样标着。`--only-diff` 藏起来的行门禁照样算，藏了不等于没有。id 写错 exit 2，不静默忽略。
+
 ## 先把丑话说前面
 
 指纹是我从各家公开接入文档里一条条抠的。文档会过期，包名会改版。所以扫到 = 大概率在里面，不是证据。没扫到也不等于没接。
@@ -390,7 +406,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 341 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 353 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

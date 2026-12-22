@@ -20,6 +20,7 @@
     python -m cn_sdk_atlas check app.apk declared.csv  # 申报表对账，漏报 exit 1
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
     python -m cn_sdk_atlas privacy app.ipa       # Apple 隐私标签/Google Data safety 草稿
+    python -m cn_sdk_atlas matrix free.apk paid.apk app.ipa  # 多包矩阵，哪个 SDK 在哪个包
     python -m cn_sdk_atlas sbom app.apk --format spdx -o sbom.json
     python -m cn_sdk_atlas list          # 看看数据集里都有啥
 
@@ -47,6 +48,9 @@ from .harmony import find_harmony_files
 from .ios import find_lockfiles, scan_any_detailed
 from .declared import (check_declared, check_to_json,
                        check_to_markdown, read_declared)
+from .matrix import (build_matrix, check_expectations,
+                     matrix_to_csv, matrix_to_json,
+                     matrix_to_markdown)
 from .privacy import privacy_to_json, privacy_to_markdown
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
@@ -208,6 +212,33 @@ def main(argv: list[str] | None = None) -> int:
     p_privacy.add_argument("--data", default=argparse.SUPPRESS,
                            help="path to sdks.json (default: bundled dataset)")
 
+    p_matrix = sub.add_parser(
+        "matrix", help="scan several inputs at once and table "
+                       "which SDK is in which (多包矩阵：渠道包/"
+                       "flavor 一起对)")
+    p_matrix.add_argument("inputs", nargs="+",
+                          help="two or more paths (same inputs "
+                               "as scan)")
+    p_matrix.add_argument("--format",
+                          choices=["markdown", "json", "csv"],
+                          default="markdown")
+    p_matrix.add_argument("--only-diff", action="store_true",
+                          help="hide SDKs present identically "
+                               "in every input")
+    p_matrix.add_argument("--expect", action="append", default=[],
+                          metavar="ID[,ID...]",
+                          help="SDK id(s) every input must "
+                               "contain; exit 1 if missing "
+                               "anywhere (每个包都必须有)")
+    p_matrix.add_argument("--forbid", action="append", default=[],
+                          metavar="ID[,ID...]",
+                          help="SDK id(s) no input may contain; "
+                               "exit 1 if found (哪个包都不许有)")
+    p_matrix.add_argument("-o", "--output",
+                          help="write result to file instead of stdout")
+    p_matrix.add_argument("--data", default=argparse.SUPPRESS,
+                          help="path to sdks.json (default: bundled dataset)")
+
     p_list = sub.add_parser("list", help="list all SDKs in the dataset")
     p_list.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
@@ -234,6 +265,8 @@ def main(argv: list[str] | None = None) -> int:
         return _sbom(args, sdks)
     if args.cmd == "privacy":
         return _privacy(args, sdks)
+    if args.cmd == "matrix":
+        return _matrix(args, sdks)
 
     allowed = _parse_allow(args, sdks)
     if allowed is None:
@@ -493,3 +526,89 @@ def _privacy(args, sdks) -> int:
     else:
         sys.stdout.write(out if out.endswith("\n") else out + "\n")
     return 0
+
+
+def _parse_id_list(chunks, sdks, flag) -> set[str] | None:
+    """--expect/--forbid 的 id 列表，和 --allow 一个口径：
+    写错直接报错，不静默忽略。"""
+    ids = []
+    for chunk in chunks or []:
+        ids += [x.strip() for x in chunk.split(",") if x.strip()]
+    bad = sorted(set(ids) - {s["id"] for s in sdks})
+    if bad:
+        print(f"error: unknown SDK id in {flag}: "
+              f"{_esc(', '.join(bad))} "
+              f"(run 'cn-sdk-atlas list' to see valid ids)",
+              file=sys.stderr)
+        return None
+    return set(ids)
+
+
+def _matrix_labels(paths) -> list[str]:
+    """矩阵列名。同名文件（两个目录各一份 Podfile.lock）
+    光写文件名分不清，带上父目录；还撞就编号。"""
+    names = [p.name or str(p) for p in paths]
+    labels = []
+    for p, name in zip(paths, names):
+        if names.count(name) > 1 and p.parent.name:
+            labels.append(f"{p.parent.name}/{name}")
+        else:
+            labels.append(name)
+    seen: dict[str, int] = {}
+    out = []
+    for label in labels:
+        seen[label] = seen.get(label, 0) + 1
+        out.append(label if seen[label] == 1
+                   else f"{label}#{seen[label]}")
+    return out
+
+
+def _matrix(args, sdks) -> int:
+    if len(args.inputs) < 2:
+        print("error: matrix needs at least two inputs "
+              "(一个输入用 scan 就行)", file=sys.stderr)
+        return 2
+    expect = _parse_id_list(args.expect, sdks, "--expect")
+    forbid = _parse_id_list(args.forbid, sdks, "--forbid")
+    if expect is None or forbid is None:
+        return 2
+    paths = [Path(x) for x in args.inputs]
+    for f in paths:
+        if not f.exists():
+            print(f"error: {_esc(str(f))} not found",
+                  file=sys.stderr)
+            return 2
+    inputs = [f for p in paths for f in _input_files(p)]
+    if args.output and _would_overwrite(args.output, inputs,
+                                        args.data):
+        print(f"error: refusing to overwrite input file "
+              f"{_esc(args.output)}", file=sys.stderr)
+        return 2
+    named = []
+    for label, path in zip(_matrix_labels(paths), paths):
+        try:
+            named.append((label, scan_any_detailed(path, sdks)))
+        except Exception as e:
+            # 一个输入扫不了就整份报错：缺一列的矩阵摆出来，
+            # 看的人会以为那个包是干净的
+            print(f"error: failed to read {_esc(str(path))}: "
+                  f"{_esc(str(e))}", file=sys.stderr)
+            return 2
+    result = build_matrix(named, only_diff=args.only_diff)
+    violations = check_expectations(result, expect, forbid)
+    out = {"json": lambda: matrix_to_json(result, violations),
+           "csv": lambda: matrix_to_csv(result)}.get(
+        args.format,
+        lambda: matrix_to_markdown(result, violations))()
+    if args.output:
+        try:
+            Path(args.output).write_text(out, encoding="utf-8")
+        except OSError as e:
+            print(f"error: failed to write {_esc(args.output)}: "
+                  f"{_esc(str(e))}", file=sys.stderr)
+            return 2
+        print(f"wrote {_esc(args.output)} "
+              f"({len(result.rows)} SDK rows)")
+    else:
+        sys.stdout.write(out if out.endswith("\n") else out + "\n")
+    return 1 if violations else 0
