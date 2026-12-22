@@ -139,6 +139,11 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
             if aliases["unity"]
             else "没登记品牌词，UPM 包名认不出"
                  "（EDM4U 坐标/pod 名照上面两张表）",
+        "r8 mapping/seeds": "原始类名靠包名前缀认："
+            + "、".join(sdk["package_prefixes"])
+            + "（-keep 保住原名的类不在 mapping 里）"
+            if sdk["package_prefixes"]
+            else "没登记包名前缀，mapping/seeds 里也认不出",
     }
 
 

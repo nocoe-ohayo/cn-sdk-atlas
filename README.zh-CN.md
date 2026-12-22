@@ -3,6 +3,7 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
+0.24.0 新加的在主 README 里：R8/ProGuard 的 `mapping.txt`/`seeds.txt` 能扫了，混淆包靠原始类名认 SDK，扫工程目录自动合并 build 里的 mapping 并提醒可能是旧构建；`-keep` 保住原名的类不在 mapping 里，没扫到不等于没接；`usage.txt` 是被删掉的类，直接拒绝扫。
 0.23.0 新加的在主 README 里：`show jpush` 查一个 SDK 的厂商/数据类型/隐私链接/指纹和各平台登记名，哪些扫描面没登记别名认不出明说；别名/包名前缀/.so 也能查，一对多的列候选。`list` 能按 `--search`/`--category`/`--data-type` 筛，还能出 json。
 0.22.0 新加的在主 README 里：`check app.apk 隐私政策.md --policy` 拿隐私政策正文跟检出对账，精确提到具体 SDK 才算申报、只提品牌（友盟/腾讯）单独列照样 exit 1、否定句里的提及不算，html 自动认、GBK 能读，提及处带原文片段。
 0.21.0 新加的在主 README 里：Unity 工程扫描，`Packages/manifest.json`/`packages-lock.json` 按品牌词认 UPM 包（组合词段分产品、子串沾边只给 medium），EDM4U 的 `*Dependencies.xml` 照 Gradle 坐标和 iOS pod 名认，embedded 包也认，git 依赖 URL 不进证据防 token 泄漏，扫目录跳过 `Library/` 缓存跟 `Assets/Plugins` 本体合并。

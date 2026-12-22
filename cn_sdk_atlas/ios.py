@@ -425,6 +425,10 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                         find_unity_files, scan_unity_detailed,
                         unity_file_kind)
     from .unity import _sniff_kind as _unity_sniff
+    from .r8mapping import (MAX_MAPPING_FILES_IN_DIR,
+                            find_mapping_files, mapping_kind,
+                            scan_mapping_detailed)
+    from .r8mapping import _sniff_kind as _mapping_sniff
     p = Path(path)
     if p.is_dir() and (ios_binary_kind(p) in
                        ("xcframework", "framework", "app")
@@ -444,6 +448,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                      if f.suffix.lower() == ".har"]
         archives = find_archives(p)
         ios_bundles = find_ios_binaries(p)
+        mapping_files = find_mapping_files(p)
         if unity_files:
             # Unity 工程：Library/Temp 是生成缓存，里面的
             # PackageCache 副本/aar 跟 manifest 重复报；
@@ -462,10 +467,13 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                         if not _in_unity_cache(f)]
             ios_bundles = [f for f in ios_bundles
                            if not _in_unity_cache(f)]
+            mapping_files = [f for f in mapping_files
+                             if not _in_unity_cache(f)]
         if not ios_files and not dep_files and not cross_files \
                 and not oh_manifests and not har_files \
                 and not unity_files \
-                and not archives and not ios_bundles:
+                and not archives and not ios_bundles \
+                and not mapping_files:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
@@ -474,7 +482,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 "pubspec.lock / package.json / yarn.lock / "
                 "oh-package.json5 / Unity Packages/"
                 "manifest.json / EDM4U *Dependencies.xml / "
-                "local .aar/.jar/.xcframework/.framework/.har)")
+                "local .aar/.jar/.xcframework/.framework/.har / "
+                "R8 mapping.txt/seeds.txt)")
         result = None
         if ios_files or dep_files or cross_files or oh_manifests \
                 or unity_files:
@@ -563,14 +572,33 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 result = col.result()
         # 本地本体（aar/jar + xcframework/framework）跟清单
         # 合并扫，口径一样：一个坏的不连累整目录、证据带
-        # 文件名、版本对不上留空警告
-        local = [(f, scan_archive_detailed, "archive")
+        # 文件名、版本对不上留空警告。mapping/seeds 也走
+        # 这条，证据标父目录名——几份 flavor 的 mapping
+        # 全叫 mapping.txt，光标文件名分不清是哪份
+        local = [(f, scan_archive_detailed, "archive", f.name)
                  for f in archives[:MAX_ARCHIVES_IN_DIR]] + \
-            [(f, scan_ios_binary_detailed, "iosbin")
+            [(f, scan_ios_binary_detailed, "iosbin", f.name)
              for f in ios_bundles[:MAX_IOS_BUNDLES_IN_DIR]] + \
-            [(f, scan_harmony_detailed, "harmony")
-             for f in har_files[:MAX_HARMONY_IN_DIR]]
+            [(f, scan_harmony_detailed, "harmony", f.name)
+             for f in har_files[:MAX_HARMONY_IN_DIR]] + \
+            [(f, scan_mapping_detailed, "mapping",
+              f"{f.parent.name}/{f.name}")
+             for f in mapping_files[:MAX_MAPPING_FILES_IN_DIR]]
         warns = []
+        if mapping_files:
+            # build 产物可能是上次构建剩下的，跟当前代码/
+            # 要申报的包对不上，合并前先把话说清
+            warns.append(
+                f"目录里扫了 {min(len(mapping_files), MAX_MAPPING_FILES_IN_DIR)} "
+                "份 mapping/seeds（build 产物），可能是旧"
+                "构建或别的 flavor 的，跟要申报的包对一下"
+                "是不是同一次构建。")
+        if len(mapping_files) > MAX_MAPPING_FILES_IN_DIR:
+            warns.append(
+                f"目录里找到 {len(mapping_files)} 份 "
+                f"mapping/seeds，只扫前 "
+                f"{MAX_MAPPING_FILES_IN_DIR} 份，"
+                "结果可能不完整。")
         if len(archives) > MAX_ARCHIVES_IN_DIR:
             warns.append(
                 f"目录里找到 {len(archives)} 个本地 aar/jar，"
@@ -580,16 +608,16 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 f"目录里找到 {len(ios_bundles)} 个本地 "
                 f"xcframework/framework，只扫前 "
                 f"{MAX_IOS_BUNDLES_IN_DIR} 个，结果可能不完整。")
-        for f, scanner, kind in local:
+        for f, scanner, kind, label in local:
             try:
                 arc = scanner(f, sdks)
             except Exception as e:
                 arc = ScanResult(
                     matches=[],
-                    warnings=[f"{f.name} 扫不了已跳过：{e}"],
+                    warnings=[f"{label} 扫不了已跳过：{e}"],
                     permissions_known=False, kind=kind)
             for m in arc.matches:
-                m.evidence = [f"{ev} ({f.name})"
+                m.evidence = [f"{ev} ({label})"
                               if not ev.startswith("meta-shared:")
                               else ev for ev in m.evidence]
             result = arc if result is None \
@@ -613,6 +641,10 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_ios_binary_detailed(p, sdks)
     if archive_kind(p):
         return scan_archive_detailed(p, sdks)
+    if mapping_kind(p):
+        # usage.txt 也在这条：scan_mapping_detailed
+        # 会明确拒绝它，别让它掉进 apk 扫描报个怪错
+        return scan_mapping_detailed(p, sdks)
     if _sniff_kind(p):
         return scan_lockfile_detailed(p, sdks)
     if _dep_sniff(p):
@@ -627,4 +659,6 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_ios_binary_detailed(p, sdks)
     if _archive_sniff(p):
         return scan_archive_detailed(p, sdks)
+    if _mapping_sniff(p):
+        return scan_mapping_detailed(p, sdks)
     return scan_apk_detailed(p, sdks, collect_domains=collect_domains)

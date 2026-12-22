@@ -184,6 +184,12 @@ class Match:
             return "low"
         if kinds & {"package", "manifest-class"}:
             return "high"
+        # mapping/seeds 里写的原始类名：mapping 的是被改名
+        # 保留下来的类，seeds 的是 keep 住的入口类，都真在
+        # 构建产物里，跟包名命中一个硬度。反过来不在里面
+        # 说明不了什么，见 r8mapping.py 的丑话
+        if kinds & {"mapping", "seeds"}:
+            return "high"
         # 依赖清单里解析到了确切版本：比 dex 里引用一下硬，
         # 至少构建图里真有它。pod-shared / gradle-shared 是
         # UMCommon、友盟 common 那种共用基础库，分不清接的是
@@ -238,6 +244,10 @@ class Match:
                 return "high（包名命中）"
             if "manifest-class" in kinds:
                 return "high（Manifest 组件类名命中）"
+            if "mapping" in kinds:
+                return "high（R8 mapping 原始类名命中）"
+            if "seeds" in kinds:
+                return "high（seeds 入口类命中）"
             if kinds & {"pod", "spm", "carthage"}:
                 return "high（iOS 依赖清单命中）"
             if kinds & {"gradle", "maven"}:
@@ -2070,6 +2080,12 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "包名前缀，纯 ArkTS 实现、或字符串被混淆的 SDK "
                 "会漏报，「未检测到」不等于没集成，申报前请结合"
                 "oh-package.json5 核对。")
+        elif source_kind == "mapping":
+            lines.append(
+                "> 注意：mapping 里只有被改名的类、seeds 里只有"
+                "入口类，-keep 保住原名的 SDK 类不在里面，"
+                "「未检测到」不等于没集成；mapping 还得跟要"
+                "申报的包同一次构建。")
         else:
             lines.append(
                 "> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
@@ -2124,6 +2140,12 @@ def to_markdown(matches: list[Match], apk_name: str = "",
                 "> 这是扫鸿蒙本体的结果：abc 只有字符串没有类定义"
                 "表，单独命中只给 medium；纯 ArkTS 的 SDK 可能"
                 "整片漏报，没报出来的不等于没接。")
+        if source_kind == "mapping":
+            lines.append(
+                "> 这是扫 mapping/seeds 的结果：报出来的类真在"
+                "那次构建里；但 -keep 保住原名的类不在 mapping "
+                "里，没报出来的不等于没接，mapping 跟包不是"
+                "同一次构建的话整份都别信。")
         if any(m.sdk["id"] in allowed for m in matches):
             lines.append(
                 "> allowlisted 的 SDK 只是不触发 --fail-on，照样在包里、"
@@ -2358,6 +2380,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
             lines.append("> 注意：embedded framework 里没匹配到已知 SDK，"
                          "不等于没接——静态链接进主二进制的 SDK 这里"
                          "看不见，申报前请结合锁文件和工程核对。")
+        elif source_kind == "mapping":
+            lines.append("> 注意：mapping 里只有被改名的类、seeds 里只有"
+                         "入口类，-keep 保住原名的 SDK 类不在里面，"
+                         "「未检测到」不等于没集成。")
         else:
             lines.append("> 注意：一批 SDK 只有包名指纹，APK 若已混淆/加固会整片"
                          "漏报，「未检测到」不等于没集成，申报前请结合项目依赖核对。")
@@ -2406,6 +2432,10 @@ def to_declaration(matches: list[Match], apk_name: str = "",
         lines.append("> 本表来自扫 iOS 本体（ipa/xcframework/framework）："
                      "静态链接进主二进制的 SDK 看不见，锁文件里有、"
                      "这里没报的别漏申报。")
+    if source_kind == "mapping" and confirmed:
+        lines.append("> 本表来自扫 mapping/seeds：-keep 保住原名的类"
+                     "不在 mapping 里，没报出来的不等于没接；"
+                     "mapping 跟包不是同一次构建的话整份都别信。")
     if any(m.sdk.get("privacy_url") and m.sdk.get("privacy_url_scope", "portal") != "sdk"
            for m in confirmed):
         lines.append("> 标注「厂商隐私门户」的链接不是 SDK 专属隐私政策页，"

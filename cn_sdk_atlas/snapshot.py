@@ -31,7 +31,7 @@ MAX_SNAPSHOT_MATCHES = 10_000
 # 这两个是 RN 依赖清单，不是快照，别抢
 _NOT_SNAPSHOT = {"package.json", "package-lock.json"}
 _SOURCE_KINDS = {"apk", "lockfile", "archive", "iosbin",
-                 "harmony"}
+                 "harmony", "mapping"}
 
 
 def is_snapshot_path(path: str | Path) -> bool:

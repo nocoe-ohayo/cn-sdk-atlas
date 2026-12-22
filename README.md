@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -36,6 +36,7 @@ cn-sdk-atlas scan Vendor/Bugly.xcframework  # 手动拖的库本体也行
 cn-sdk-atlas scan pubspec.lock   # Flutter 依赖，package.json/yarn.lock/pnpm-lock.yaml 也行
 cn-sdk-atlas scan entry.hap      # 鸿蒙包，oh-package.json5/.app/.har 也行
 cn-sdk-atlas scan Packages/manifest.json  # Unity，packages-lock.json/EDM4U 的 *Dependencies.xml 也行
+cn-sdk-atlas scan build/outputs/mapping/release/mapping.txt  # R8 mapping，混淆包靠原始类名认，seeds.txt 也行
 cn-sdk-atlas scan my-app/        # 丢目录，清单和本地库合并扫，跨端工程一次扫完
 cn-sdk-atlas --version
 ```
@@ -266,6 +267,26 @@ Detected 3 SDK(s). / 共检测到 3 个 SDK。
 
 当库用是 `scan_archive("libs/jpush.aar", load_dataset())`。
 
+## 混淆过的包：扫 R8 的 mapping.txt
+
+丑话里那句「类名混淆了包名指纹整片瞎」，以前是真没招。现在有招了，招在构建产物里躺着。
+
+release 构建的 `build/outputs/mapping/release/mapping.txt` 写着原始类名到混淆名的对照。混淆前叫什么，一清二楚。丢给它扫，包名前缀指纹直接对原始类名，那批只有包名指纹的 SDK 又能认了：
+
+```bash
+cn-sdk-atlas scan build/outputs/mapping/release/mapping.txt
+cn-sdk-atlas scan build/outputs/mapping/release/seeds.txt   # keep 住的入口类清单也行
+cn-sdk-atlas scan mapping.txt --format declaration
+cn-sdk-atlas diff old/mapping.txt new/mapping.txt   # 两版 mapping 对，新增 SDK 现形
+cn-sdk-atlas scan my-app/   # 扫工程目录时 mapping 也合并进来，证据标 flavor 目录
+```
+
+证据长这样：`mapping:cn.jpush.android`，high。成员行不认——成员签名里引用了某个 SDK 的类，不等于装了它，类行才算。数据集没收录但成片出现的包前缀照样报未知候选，原始名没被搅，这时候的未知候选比混淆包里可信多了。
+
+丑话三句。第一，mapping 里只有被改名的类。`-keep` 保住原名的不在里面，它没被改，mapping 没必要记。所以扫到的算实锤，没扫到的不等于没接。seeds 更窄，只有入口类。第二，mapping 必须跟要申报的包同一次构建。拿上个版本的、别的 flavor 的 mapping 对账，对出来的是假账，工具分不出来。扫工程目录时它会提醒你目录里那几份可能是旧构建剩下的，自己对。第三，`usage.txt` 不扫，直接报错。那是被 shrink 删掉的类清单，里面的 SDK 恰恰没进包，扫它结论整个是反的。
+
+当库用是 `scan_mapping("mapping.txt", load_dataset())`。
+
 ## 跨端工程：Flutter / React Native 扫依赖清单
 
 现在一半 app 是 Flutter / RN 写的，SDK 是以 pub 包 / npm 包的形式接进来的。以前丢个 Flutter 工程目录进来，只能扫到 `android/`、`ios/` 子目录里那两份原生清单，`pubspec.yaml` 里明明写着 `jpush_flutter` 反而看不见。现在这几份都认：
@@ -443,7 +464,7 @@ cn-sdk-atlas list --format json
 
 aab 也是。支持是真支持，`base/` 和 dynamic feature module 都扫，藏在 feature module 里的 SDK 一样要申报，这个没躲。但说实话，aab 的测试包是我照着文档布局和 aapt2 proto schema 自己构造的，没拿真实上架 Play 的 bundle 验过。你的真 `.aab` 扫出怪结果，开 issue 告诉我里面长啥样。
 
-还有混淆。63 个里有 26 个只有包名前缀指纹，dex 类名被混淆搅烂了，这批基本就瞎了。工具会明说警告，不会装没事。
+还有混淆。63 个里有 26 个只有包名前缀指纹，dex 类名被混淆搅烂了，扫包这批基本就瞎了。工具会明说警告，不会装没事。补救是扫同一次构建的 `mapping.txt`，原始类名在里面；但 `-keep` 保住原名的类不在 mapping 里，那批还是得靠清单和本体对，见上面 mapping 一节。
 
 ## 它到底怎么认的
 
@@ -490,7 +511,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 431 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 442 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
