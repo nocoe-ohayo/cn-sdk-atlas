@@ -61,7 +61,7 @@ from .sarif import to_sarif
 from .snapshot import is_snapshot_path, load_snapshot
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.24.0"
+__version__ = "0.25.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",

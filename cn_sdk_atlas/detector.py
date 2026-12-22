@@ -198,7 +198,12 @@ class Match:
         # 只给 medium，申报前自己剔。
         if kinds & {"pod", "spm", "carthage", "gradle", "maven",
                     "pub", "npm", "ohpm", "upm", "edm4u",
-                    "edm4u-pod"}:
+                    "edm4u-pod", "podfile", "package-swift",
+                    "cartfile"}:
+            # podfile/package-swift/cartfile 是声明版：
+            # 直接依赖写在那儿，跟 build.gradle/pubspec.yaml
+            # 声明一个硬度；版本是约束不是确切值，证据里
+            # 照实写，version 只在精确 pin 时填
             return "high"
         # iOS 本体：embedded framework 里真有 Mach-O 二进制、
         # 或 bundle id 就是厂商命名空间，跟包名命中一个硬度。
@@ -215,6 +220,9 @@ class Match:
             if keys and keys <= GENERIC_META_KEYS:
                 return "medium"
         if len(kinds - {"meta-shared", "pod-shared",
+                        "podfile-shared", "podfile-test",
+                        "package-swift-shared",
+                        "cartfile-shared",
                         "gradle-shared", "maven-shared",
                         "gradle-test", "maven-test",
                         "pub-shared", "pub-dev", "npm-dev",
@@ -250,6 +258,9 @@ class Match:
                 return "high（seeds 入口类命中）"
             if kinds & {"pod", "spm", "carthage"}:
                 return "high（iOS 依赖清单命中）"
+            if kinds & {"podfile", "package-swift",
+                        "cartfile"}:
+                return "high（iOS 依赖声明命中，版本为约束）"
             if kinds & {"gradle", "maven"}:
                 return "high（Gradle/Maven 依赖清单命中）"
             if kinds & {"pub", "npm"}:
@@ -276,6 +287,11 @@ class Match:
             return "medium（Manifest 组件类名命中、dex 里没这个类，请人工确认）"
         if kinds == {"pod-shared"}:
             return "medium（仅 iOS 共用基础库命中，请人工确认接的是哪个）"
+        if kinds & {"podfile-shared", "package-swift-shared",
+                    "cartfile-shared"}:
+            return "medium（仅 iOS 共用基础库声明，请人工确认接的是哪个）"
+        if kinds == {"podfile-test"}:
+            return "medium（仅 test target 里声明，不进上架包，申报前请剔除）"
         if kinds & {"gradle-shared", "maven-shared"}:
             return "medium（仅共用基础库命中，请人工确认接的是哪个）"
         if kinds & {"gradle-test", "maven-test"}:
@@ -1979,6 +1995,9 @@ def _unknown_section(candidates: list[dict]) -> list[str]:
 
 
 _LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage",
+                   "podfile", "podfile-shared", "podfile-test",
+                   "package-swift", "package-swift-shared",
+                   "cartfile", "cartfile-shared",
                    "gradle", "gradle-shared", "gradle-test",
                    "maven", "maven-shared", "maven-test",
                    "pub", "pub-shared", "pub-dev",
@@ -2122,9 +2141,10 @@ def to_markdown(matches: list[Match], apk_name: str = "",
         )
         if lockfile:
             lines.append(
-                "> 依赖清单证明解析到了这个版本，不证明它链进了上架的 "
-                "包——测试、其他平台、其他 flavor 的依赖也在清单里，"
-                "申报前确认它真在出货的包里。")
+                "> 依赖清单/声明证明构建图里有它（锁文件是解析到"
+                "的确切版本，声明版只是约束），不证明它链进了"
+                "上架的包——测试、其他平台、其他 flavor 的依赖"
+                "也在清单里，申报前确认它真在出货的包里。")
         if source_kind == "archive":
             lines.append(
                 "> 这是扫 aar/jar 本体的结果：它证明这个库文件里有这些 "
@@ -2421,9 +2441,9 @@ def to_declaration(matches: list[Match], apk_name: str = "",
             lines.append("> medium 行未见包名实锤（仅 .so/meta-key/dex 类型引用），"
                          "申报前请结合项目依赖确认确实集成了该 SDK。")
     if lockfile and confirmed:
-        lines.append("> 本表来自依赖清单：清单证明解析到了这个版本，不证明它"
-                     "链进了上架的 target，测试/其他平台 target 的依赖请剔除"
-                     "后再申报。")
+        lines.append("> 本表来自依赖清单/声明：锁文件证明解析到了确切版本、"
+                     "声明版只是约束，都不证明它链进了上架的 target，"
+                     "测试/其他平台 target 的依赖请剔除后再申报。")
     if source_kind == "archive" and confirmed:
         lines.append("> 本表来自扫 aar/jar 本体：它证明库文件里有这些 SDK，"
                      "不证明 app 真的引用了这一份，申报前确认它真在"

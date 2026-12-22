@@ -1,9 +1,19 @@
-"""iOS 依赖清单扫描：Podfile.lock / Package.resolved / Cartfile.resolved。
+"""iOS 依赖清单扫描：Podfile.lock / Package.resolved /
+Cartfile.resolved，外加声明版 Podfile / Package.swift /
+Cartfile。
 
 为什么要这个：iOS 那边申报第三方 SDK 一样要填清单，但没有
 apk 给你扫，工程里现成的就是这三份锁文件。它们是构建系统
 解析出来的确切版本，比指纹还硬一点——所以证据里带版本号，
 SBOM 里也能正经写 version（apk 扫的还是没有，不编）。
+
+锁文件还没生成（新工程、CI 里 pod install 之前、只拿到
+源码没跑过构建）时，声明文件也能扫：Podfile 里 pod 那行、
+Package.swift 里 .package 那行、Cartfile 里 github 那行。
+声明写的是版本约束不是确切版本，证据里照实写约束，
+version 字段只在精确 pin（pod 'X', '1.0.0' / .exact /
+Cartfile ==）时才填。传递依赖声明里没有，锁文件才有，
+两份都在时扫目录会合并。
 
 丑话一样说前面：锁文件证明「解析到了这个版本」，不证明它
 链进了上架的 target。测试 target、macOS target 的依赖也在
@@ -29,6 +39,8 @@ from .detector import (MatchList, ScanResult, _MatchCollector,
                        _Warnings)
 
 LOCKFILE_NAMES = ("Podfile.lock", "Package.resolved", "Cartfile.resolved")
+# 声明版：约束不是确切版本，证据和 version 口径见各 parser
+MANIFEST_NAMES = ("Podfile", "Package.swift", "Cartfile")
 
 # 清单正常就几十 KB，16MiB 是给异常文件留的顶，别把一个
 # 误传的视频读进内存当文本解析
@@ -298,10 +310,286 @@ def _parse_cartfile(text: str, col: _Collector, name: str):
             "清单可能不完整。unparsed lines skipped")
 
 
+# ---- Podfile：声明，版本是约束 ----
+# pod 'JPush', '~> 5.0' / pod 'UMShare/Social/WeChat' /
+# pod 'Bugly', :path => '../Bugly'（本地 pod 名字照样认，
+# 这正是锁文件里只有名字、清单扫不到的那种，声明里反而
+# 写得明明白白）。test target 里的 pod 只给 medium，
+# 跟 gradle testImplementation 一个口径。
+_POD_DECL = re.compile(r"^\s*pod\s+(['\"])(.+?)\1\s*(?:,(.*))?$")
+_TARGET_DECL = re.compile(
+    r"^\s*(?:abstract_)?target\s+(['\"])(.+?)\1\s+do\b")
+_BLOCK_OPEN = re.compile(
+    r"^\s*(?:post_install|pre_install|def|if|unless|case|"
+    r"begin|while|until|for)\b")
+_VERSION_SPEC = re.compile(
+    r"(['\"])\s*(~>|>=|<=|>|<|=)?\s*"
+    r"([0-9][0-9A-Za-z.\-+]*)\s*\1")
+_POD_OPTION = re.compile(
+    r"(?::(git|path|podspec|tag|branch|commit)\s*=>|"
+    r"\b(git|path|podspec|tag|branch|commit):)\s*"
+    r"(['\"])(.+?)\3")
+
+
+def _strip_comment(line: str, marker: str) -> str:
+    """去掉引号外的注释。Podfile 的 #、Package.swift 的 //，
+    字符串里带 marker 的（URL 里的 //）不能误伤。"""
+    quote = None
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif line.startswith(marker, i):
+            return line[:i]
+        i += 1
+    return line
+
+
+def _parse_podfile_decl(text: str, col: _Collector, name: str):
+    # 续行：pod 'X', 换行 :git => ...，逗号结尾的拼回去
+    raw_lines = [_strip_comment(ln, "#")
+                 for ln in text.splitlines()]
+    lines: list[str] = []
+    for ln in raw_lines:
+        if lines and lines[-1].rstrip().endswith(","):
+            lines[-1] += " " + ln.strip()
+        else:
+            lines.append(ln)
+    stack: list[str | None] = []
+    pods = unparsed = 0
+    markers = 0
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if re.match(r"(platform|source|use_frameworks|"
+                    r"use_modular_headers|install!|plugin|"
+                    r"inhibit_all_warnings|workspace)\b",
+                    stripped):
+            markers += 1
+            continue
+        m = _TARGET_DECL.match(line)
+        if m:
+            stack.append(m.group(2))
+            markers += 1
+            continue
+        if stripped == "end" or stripped.startswith("end "):
+            if stack:
+                stack.pop()
+            continue
+        m = _POD_DECL.match(line)
+        if m:
+            pods += 1
+            pod, rest = m.group(2), m.group(3) or ""
+            hit = _lookup(pod)
+            if not hit:
+                continue
+            in_test = any(t and re.search(r"test|spec", t, re.I)
+                          for t in stack)
+            constraint = None
+            version = None
+            vm = _VERSION_SPEC.search(rest)
+            if vm:
+                op = vm.group(2) or "="
+                constraint = f"@{op}{vm.group(3)}" \
+                    if op != "=" else f"@{vm.group(3)}"
+                if op == "=":
+                    version = vm.group(3)
+            suffix = ""
+            for om in _POD_OPTION.finditer(rest):
+                opt = om.group(1) or om.group(2)
+                val = om.group(4)
+                if opt == "path":
+                    suffix = " (path)"
+                elif opt in ("tag", "branch", "commit"):
+                    # tag/branch 不是确切版本，照实标，
+                    # version 留空
+                    constraint = f"@{opt}:{val}"
+                # git/podspec 的 URL 不进证据：里面可能
+                # 塞着 token，抄进申报表等于帮人泄密
+            if in_test:
+                kind = "podfile-test"
+                suffix += " (test target)"
+            elif hit[1]:
+                kind = "podfile-shared"
+            else:
+                kind = "podfile"
+            col.add(hit, f"{kind}:{pod}{constraint or ''}"
+                    f"{suffix}", version)
+            continue
+        if re.match(r"pod\b", stripped):
+            unparsed += 1  # pod 变量之类，认不出
+            continue
+        if _BLOCK_OPEN.match(line) \
+                and not stripped.endswith("end"):
+            stack.append(None)
+    if pods == 0 and markers == 0:
+        raise ValueError(
+            f"{name}: no pod/target/platform lines, "
+            "doesn't look like a Podfile")
+    if unparsed:
+        col.warnings.append(
+            f"{name}：{unparsed} 行 pod 声明认不出来"
+            "（变量拼的名字？）已跳过，清单可能不完整。"
+            "unparsed pod lines skipped")
+
+
+# ---- Package.swift：.package 声明 ----
+# .package(url: "https://github.com/owner/repo.git",
+#          from: "1.0.0") 这种。URL 只取 owner/repo 进
+# 证据，整串不抄——私有仓库 URL 里可能带 token。
+_PKG_CALL = re.compile(r"\.package\s*\(")
+_SWIFT_STR = re.compile(r'"([^"]*)"')
+
+
+def _swift_arg(body: str, key: str) -> str | None:
+    m = re.search(rf"\b{key}:\s*\"([^\"]*)\"", body)
+    return m.group(1) if m else None
+
+
+def _parse_package_swift(text: str, col: _Collector,
+                         name: str):
+    cleaned = "\n".join(_strip_comment(ln, "//")
+                        for ln in text.splitlines())
+    bodies = []
+    for m in _PKG_CALL.finditer(cleaned):
+        depth, i = 1, m.end()
+        while i < len(cleaned) and depth:
+            if cleaned[i] == "(":
+                depth += 1
+            elif cleaned[i] == ")":
+                depth -= 1
+            i += 1
+        if depth == 0:
+            bodies.append(cleaned[m.end():i - 1])
+    if not bodies and "swift-tools-version" not in text \
+            and "Package(" not in cleaned:
+        raise ValueError(
+            f"{name}: no .package(...) declarations, "
+            "doesn't look like Package.swift")
+    local_unmatched = 0
+    for body in bodies:
+        url = _swift_arg(body, "url")
+        pkg_name = _swift_arg(body, "name")
+        path = _swift_arg(body, "path")
+        constraint, version = "", None
+        exact = _swift_arg(body, "exact")
+        frm = _swift_arg(body, "from")
+        branch = _swift_arg(body, "branch")
+        revision = _swift_arg(body, "revision")
+        rng = re.search(r'"([^"]+)"\s*\.\.<\s*"([^"]+)"', body)
+        if exact:
+            constraint, version = f"@{exact}", exact
+        elif frm:
+            kind_req = "upToNextMinor" \
+                if ".upToNextMinor" in body else "from"
+            constraint = f"@{kind_req}:{frm}"
+        elif branch:
+            constraint = f"@branch:{branch}"
+        elif revision:
+            constraint = f"@rev:{revision[:12]}"
+        elif rng:
+            constraint = f"@>={rng.group(1)},<{rng.group(2)}"
+        hit, label = None, None
+        if url:
+            p = re.sub(r"\.git/?$", "", url.rstrip("/"))
+            parts = [x for x in p.split("/") if x]
+            if len(parts) >= 2:
+                label = "/".join(parts[-2:])
+                hit = _lookup_repo(label)
+            if not hit and pkg_name:
+                hit, label = _lookup(pkg_name), pkg_name
+        elif path:
+            label = path.rstrip("/").rsplit("/", 1)[-1]
+            hit = _lookup(label)
+            constraint += " (path)"
+            if not hit:
+                local_unmatched += 1
+        elif pkg_name:
+            hit, label = _lookup(pkg_name), pkg_name
+        if hit:
+            kind = "package-swift-shared" if hit[1] \
+                else "package-swift"
+            col.add(hit, f"{kind}:{label}{constraint}",
+                    version)
+    if local_unmatched:
+        col.warnings.append(
+            f"{name}：{local_unmatched} 个本地 path 依赖"
+            "名字对不上数据集，认不出来——本地包里可能"
+            "就是手动拖的 SDK，自己核对。")
+
+
+# ---- Cartfile：声明，约束没引号 ----
+# github "owner/repo" ~> 1.0 / git "https://..." "branch" /
+# binary "https://.../Name.json" ~> 1.0
+_CARTFILE_DECL = re.compile(
+    r'^(github|git|binary)\s+"([^"]+)"'
+    r'(?:\s+(~>|>=|<=|>|<|==)\s*"?([0-9][\w.\-+]*)"?'
+    r'|\s+"([^"]+)")?\s*$')
+
+
+def _parse_cartfile_decl(text: str, col: _Collector,
+                         name: str):
+    parsed = skipped = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _CARTFILE_DECL.match(line)
+        if not m:
+            skipped += 1
+            continue
+        parsed += 1
+        source, target = m.group(1), m.group(2)
+        op, ver, quoted = m.group(3), m.group(4), m.group(5)
+        constraint, version = "", None
+        if op and ver:
+            constraint = f"@{op}{ver}"
+            if op == "==":
+                version = ver
+        elif quoted:
+            constraint = f"@{quoted}"
+        if source == "github":
+            hit, label = _lookup_repo(target), target
+        elif source == "git":
+            p = re.sub(r"\.git/?$", "", target.rstrip("/"))
+            parts = [x for x in p.split("/") if x]
+            label = "/".join(parts[-2:]) \
+                if len(parts) >= 2 else target
+            hit = _lookup_repo(label) if len(parts) >= 2 \
+                else None
+        else:
+            stem = target.rstrip("/").rsplit("/", 1)[-1]
+            stem = re.sub(r"\.(json|zip)$", "", stem,
+                          flags=re.I)
+            hit, label = _lookup(stem), stem
+        if hit:
+            kind = "cartfile-shared" if hit[1] else "cartfile"
+            col.add(hit, f"{kind}:{label}{constraint}",
+                    version)
+    if parsed == 0:
+        raise ValueError(
+            f"{name}: no github/git/binary lines, "
+            "doesn't look like a Cartfile")
+    if skipped:
+        col.warnings.append(
+            f"{name}: {skipped} 行认不出来已跳过，"
+            "清单可能不完整。unparsed lines skipped")
+
+
 _PARSERS = {
     "Podfile.lock": _parse_podfile,
     "Package.resolved": _parse_package_resolved,
     "Cartfile.resolved": _parse_cartfile,
+    "Podfile": _parse_podfile_decl,
+    "Package.swift": _parse_package_swift,
+    "Cartfile": _parse_cartfile_decl,
 }
 
 
@@ -330,17 +618,31 @@ def _sniff_kind(path: Path) -> str | None:
     if re.search(r"^PODS:\s*$", text, re.M) \
             and re.search(r"^DEPENDENCIES:\s*$", text, re.M):
         return "Podfile.lock"
+    if "swift-tools-version" in text \
+            or re.search(r"\.package\s*\(\s*(url|path|name):",
+                         text):
+        return "Package.swift"
+    if re.search(r"^\s*pod\s+['\"]", text, re.M) and \
+            re.search(r"^\s*(platform|target|source|"
+                      r"use_frameworks)\b", text, re.M):
+        return "Podfile"
     lines = [ln.strip() for ln in text.splitlines()
              if ln.strip() and not ln.strip().startswith("#")]
     if lines and all(_CARTFILE_LINE.match(ln) for ln in lines):
         return "Cartfile.resolved"
+    if lines and all(_CARTFILE_DECL.match(ln)
+                     for ln in lines):
+        # 带 ~>/>= 约束的是声明版；裸 github 行两边都像，
+        # 上面 resolved 先认了，这里只剩声明长相的
+        return "Cartfile"
     return None
 
 
 def find_lockfiles(directory: str | Path) -> list[Path]:
-    """目录里找三份清单。Package.resolved 常埋在
-    *.xcworkspace/xcshareddata/swiftpm/ 底下，所以往下找几层；
-    Pods/.build/DerivedData 里的是生成物，跳过，扫了只会重复报。"""
+    """目录里找 iOS 清单，锁文件和声明版都找，合并扫。
+    Package.resolved 常埋在 *.xcworkspace/xcshareddata/
+    swiftpm/ 底下，所以往下找几层；Pods/.build/DerivedData
+    里的是生成物，跳过，扫了只会重复报。"""
     root = Path(directory)
     found: list[Path] = []
     skip = {"Pods", ".build", "DerivedData", "node_modules", ".git"}
@@ -372,8 +674,9 @@ def scan_lockfile_detailed(path: str | Path,
     kind = lockfile_kind(p) or _sniff_kind(p)
     if kind is None:
         raise ValueError(
-            f"{p.name}: not a Podfile.lock / Package.resolved / "
-            "Cartfile.resolved (by name or content)")
+            f"{p.name}: not a Podfile(.lock) / "
+            "Package.resolved / Package.swift / "
+            "Cartfile(.resolved) (by name or content)")
     col = _Collector(sdks)
     _PARSERS[kind](_read_lockfile(p), col, p.name)
     return col.result()

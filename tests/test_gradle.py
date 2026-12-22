@@ -351,7 +351,7 @@ class TestDirectoryAndOutputs(unittest.TestCase):
         md = to_markdown(r.matches, "gradle.lockfile", r.warnings,
                          source_kind=r.kind)
         self.assertIn("gradle:cn.jiguang.sdk:jpush@5.2.0", md)
-        self.assertIn("依赖清单证明", md)
+        self.assertIn("依赖清单/声明证明", md)
         decl = to_declaration(r.matches, "gradle.lockfile",
                               source_kind=r.kind)
         self.assertIn("high（Gradle/Maven 依赖清单命中）", decl)

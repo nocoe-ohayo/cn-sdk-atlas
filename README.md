@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -28,7 +28,7 @@ https://nocoe-ohayo.github.io/cn-sdk-atlas/
 pip install cn-sdk-atlas
 cn-sdk-atlas scan your-app.apk
 cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
-cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.resolved 也行
+cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.resolved 也行，Podfile/Package.swift/Cartfile 声明版也行
 cn-sdk-atlas scan gradle.lockfile  # Android 依赖，build.gradle/libs.versions.toml/pom.xml 也行
 cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内容认
 cn-sdk-atlas scan app.ipa        # iOS 包，embedded framework 逐个认
@@ -200,6 +200,7 @@ iOS 申报第三方 SDK 一样要填清单，但没有 apk 给你扫。工程里
 cn-sdk-atlas scan Podfile.lock                    # CocoaPods
 cn-sdk-atlas scan Package.resolved                # SPM，v1/v2/v3 都认
 cn-sdk-atlas scan Cartfile.resolved               # Carthage
+cn-sdk-atlas scan Podfile                         # 声明版也行，Package.swift/Cartfile 同理
 cn-sdk-atlas scan ios-app/                        # 目录：三份清单合并扫，xcworkspace 里埋着的 Package.resolved 也找得到
 cn-sdk-atlas scan Podfile.lock --format declaration   # 申报表照样出
 cn-sdk-atlas scan Podfile.lock --format sarif -o results.sarif
@@ -207,7 +208,9 @@ cn-sdk-atlas scan Podfile.lock --fail-on high --allow jpush   # 门禁和放行�
 cn-sdk-atlas diff old/Podfile.lock new/Podfile.lock   # 清单也能 diff，版本升了也报
 ```
 
-输出跟 apk 扫的长得一样，证据换成 `pod:Ads-Global@6.2.0.6 (direct)` 这种，带确切版本，`(direct)` 是 Podfile 里直接写的、没标的是被别人带进来的传递依赖。置信度 high——锁文件是构建系统解析出来的，构建图里真有它。63 个 SDK 里 50 个有 iOS 别名（pod 名 / SPM identity / 仓库名，手攒的，在 `cn_sdk_atlas/ios.py` 里），剩下的要么没 iOS 版（厂商推送、加固那批），要么我没把握它 pod 叫啥，宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
+输出跟 apk 扫的长得一样，证据换成 `pod:Ads-Global@6.2.0.6 (direct)` 这种，带确切版本，`(direct)` 是 Podfile 里直接写的、没标的是被别人带进来的传递依赖。置信度 high——锁文件是构建系统解析出来的，构建图里真有它。
+
+锁文件还没生成也能扫。Podfile 里 `pod 'JPush', '~> 5.0'` 那行、Package.swift 里 `.package(url:...)` 那行、Cartfile 里 `github "owner/repo" ~> 1.0` 那行，声明版三份都认。证据长这样：`podfile:JPush@~>5.0`。约束不是确切版本，照实写约束，version 字段留空；只有精确 pin（`pod 'X', '1.0.0'`、`.exact`、Cartfile `==`）才填 version，不拿约束冒充解析结果。test target 里的 pod 只给 medium 并标出来，它不进上架包。本地 `:path` pod 名字写在声明里，照样认——这正是锁文件扫不到、声明反而写得明明白白的那种。git 依赖的 URL 不进证据，只留 owner/repo，URL 里塞 token 的事见过太多了。传递依赖声明里没有，锁文件才有；两份都在扫工程目录会自动合并，确切版本以锁文件为准。63 个 SDK 里 50 个有 iOS 别名（pod 名 / SPM identity / 仓库名，手攒的，在 `cn_sdk_atlas/ios.py` 里），剩下的要么没 iOS 版（厂商推送、加固那批），要么我没把握它 pod 叫啥，宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
 
 丑话三句。第一，清单证明解析到了这个版本，不证明它链进了上架的 target，测试 target、macOS target 的依赖也在里面，申报前确认它真在出货的包里。第二，手动拖进工程的 `.xcframework`、本地路径依赖，清单里没有，单扫清单扫不到——本体能扫，见下面 iOS 本体一节，扫工程目录时会自动合并。第三，mediation adapter 是套娃，`AnyThinkSDK` 在只能报 TopOn，它带进来的 GDT adapter 里那份优量汇不会跟着报出来。还有 `UMCommon` 这种共用基础库，接推送也会带进来，单独出现只报 medium 候选，不实锤友盟统计；`JCore`、`AMapFoundation` 这种分不清接的是哪个的，干脆不映射。普通开源库（Alamofire 那种）不进未知候选，不然全是噪音。清单坏了、或者根本不是清单，直接报错 exit 2，不静默给你一份空结果。
 
@@ -511,7 +514,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 442 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 451 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
