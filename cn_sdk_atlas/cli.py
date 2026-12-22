@@ -24,6 +24,7 @@
     python -m cn_sdk_atlas diff baseline.json new.apk --fail-on-change  # 旧包不用留着
     python -m cn_sdk_atlas check app.apk declared.csv  # 申报表对账，漏报 exit 1
     python -m cn_sdk_atlas check app.apk declared.csv --fix declared-fixed.csv  # 修好的表直接写出来
+    python -m cn_sdk_atlas check app.apk 隐私政策.html --policy  # 政策正文跟检出对一遍，只提品牌不算
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
     python -m cn_sdk_atlas privacy app.ipa       # Apple 隐私标签/Google Data safety 草稿
     python -m cn_sdk_atlas matrix free.apk paid.apk app.ipa  # 多包矩阵，哪个 SDK 在哪个包
@@ -54,9 +55,11 @@ from .harmony import find_harmony_files
 from .unity import find_unity_files
 from .ios import find_lockfiles, scan_any_detailed
 from .declared import (build_fixed_declaration, check_declared,
-                       check_to_json, check_to_markdown,
-                       fixed_to_csv, fixed_to_markdown,
-                       fixed_to_tsv, read_declared_rows)
+                       check_policy, check_to_json,
+                       check_to_markdown, fixed_to_csv,
+                       fixed_to_markdown, fixed_to_tsv,
+                       policy_to_json, policy_to_markdown,
+                       read_declared_rows, read_policy_text)
 from .matrix import (build_matrix, check_expectations,
                      matrix_to_csv, matrix_to_json,
                      matrix_to_markdown)
@@ -214,7 +217,15 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument("declared", help="declared SDK list: "
                                           "declaration csv/tsv/"
                                           "markdown, scan json, "
-                                          "or one name/id per line")
+                                          "one name/id per line, "
+                                          "or (with --policy) "
+                                          "privacy policy text")
+    p_check.add_argument(
+        "--policy", action="store_true",
+        help="second file is privacy policy prose "
+             "(txt/md/html): detected SDKs must be named "
+             "in it, brand-only mentions don't count "
+             "(隐私政策正文对账，只提品牌不算)")
     p_check.add_argument("--format", choices=["markdown", "json"],
                          default="markdown")
     p_check.add_argument("-o", "--output",
@@ -538,16 +549,31 @@ def _check(args, sdks) -> int:
         print("error: --fix and -o point at the same file",
               file=sys.stderr)
         return 2
+    # .html/.htm 基本只会是存下来的政策页，不用再加 --policy
+    policy_mode = args.policy or declared_path.suffix.lower() \
+        in (".html", ".htm")
+    if policy_mode and args.fix:
+        print("error: --fix writes a declaration table, "
+              "it doesn't rewrite your privacy policy; "
+              "drop one", file=sys.stderr)
+        return 2
+    rows = []
     try:
-        rows = read_declared_rows(declared_path)
+        if policy_mode:
+            policy_text = read_policy_text(declared_path)
+        else:
+            rows = read_declared_rows(declared_path)
         result = scan_any_detailed(apk, sdks)
     except Exception as e:
         print(f"error: failed to check: {_esc(str(e))}",
               file=sys.stderr)
         return 2
-    check = check_declared(result.matches,
-                           [r.name for r in rows], sdks,
-                           rows=rows)
+    if policy_mode:
+        check = check_policy(result.matches, policy_text, sdks)
+    else:
+        check = check_declared(result.matches,
+                               [r.name for r in rows], sdks,
+                               rows=rows)
     check.warnings = list(result.warnings)
     fixed = None
     if args.fix:
@@ -568,9 +594,15 @@ def _check(args, sdks) -> int:
               f"{len(fixed.filled)}, kept "
               f"{len(fixed.kept_missing) + len(fixed.kept_unresolved)} "
               "unconfirmed rows)", file=sys.stderr)
-    out = check_to_json(check, allowed, fixed) \
-        if args.format == "json" \
-        else check_to_markdown(check, apk.name, allowed, fixed)
+    if policy_mode:
+        out = policy_to_json(check, allowed) \
+            if args.format == "json" \
+            else policy_to_markdown(check, apk.name, allowed)
+    else:
+        out = check_to_json(check, allowed, fixed) \
+            if args.format == "json" \
+            else check_to_markdown(check, apk.name, allowed,
+                                   fixed)
     if args.output:
         try:
             Path(args.output).write_text(out, encoding="utf-8")

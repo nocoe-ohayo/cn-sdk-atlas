@@ -36,9 +36,19 @@ check --fix 修好的.csv 还能直接把修好的申报表写出来：
 申报了但没检出的、名字对不上数据集的，原样保留并
 标出来：扫不到不等于没接（静态链接、混淆都可能），
 删不删你决定。low 候选不补，它连是哪个都没确认。
+
+申报表之外还有一份要同步的：隐私政策正文。商店要求
+政策里列第三方 SDK 清单，包里多了一个、政策忘了改，
+一样被打回来。check --policy 拿政策文本（txt/md/html
+都行）跟检出结果对：政策里精确提到具体 SDK 才算数，
+只提品牌（「友盟」「腾讯」）分不清哪个产品，单独列
+出来不算过；「我们不使用友盟统计」这种否定句不算
+申报。提及处带原文片段，自己核对它是不是真在 SDK
+清单那一节。
 """
 
 import csv
+import html as _html
 import io
 import json
 import re
@@ -88,6 +98,12 @@ class CheckResult:
     # 申报表字段问题（厂商/用途/数据类型/隐私链接逐栏对的）
     field_issues: list[FieldIssue] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # 隐私政策对账（--policy）才填：精确提及 / 只提品牌 /
+    # 否定提及，见 check_policy
+    is_policy: bool = False
+    mentions: dict = field(default_factory=dict)
+    brand_mentions: list = field(default_factory=list)
+    negated_mentions: list = field(default_factory=list)
 
 
 def _norm_name(name: str) -> str:
@@ -690,3 +706,391 @@ def fixed_to_markdown(fixed: FixedDeclaration) -> str:
         lines.append("| " + " | ".join(_esc(c) for c in row)
                      + " |")
     return "\n".join(lines) + "\n"
+
+
+# ---- 隐私政策正文对账 ----
+#
+# 政策里列 SDK 的写法五花八门：「极光推送 SDK（深圳市和讯
+# 华谷…）」「友盟+」「Bugly」。口径分三档：
+# 精确提及 = 具体产品名/英文名/id/包名前缀/数据集登记的
+# 隐私链接，算申报；只提品牌 = 友盟/极光/腾讯这种分不清
+# 哪个产品的，单独列、不算过（商店要的是具体 SDK）；
+# 否定提及 = 「不使用/未接入/已移除」句里的名字，不算。
+# 品牌词是算出来的：产品名去掉类别后缀（友盟统计->友盟），
+# 同一个词被多个 SDK 共用、或本身是手机/大厂品牌名，
+# 就只算品牌；只属于一个 SDK 的简称（穿山甲、Bugly、
+# 融云）算精确提及。
+
+_POLICY_SUFFIXES = (
+    "号码认证一键登录", "一键登录", "开放平台 SDK", "开放平台",
+    "设备指纹/风控", "浏览服务 X5", "广告联盟", "移动统计",
+    "统计", "推送", "分享", "广告", "联盟", "聚合", "崩溃",
+    "地图", "定位", "语音", "支付", "验证", "加固", "云存储",
+    "数据", "互联", " IM", " RTC", " SDK", " OAID",
+)
+# 裸提这些词说明不了接了哪个 SDK，哪怕数据集里只对应
+# 一个（小米/华为是手机品牌，政策里提它多半在说设备）
+_GENERIC_BRANDS = {
+    "腾讯", "腾讯云", "百度", "微信", "网易", "阿里云",
+    "小米", "华为", "oppo", "vivo", "魅族", "荣耀", "银联",
+    "360", "mobtech",
+}
+_NEGATION = re.compile(
+    r"不使用|未使用|没有使用|不会使用|不接入|未接入|不集成"
+    r"|未集成|不涉及|已移除|已删除|不再使用|不采用|未采用"
+    r"|do not use|does not use|not use|no longer use", re.I)
+
+MAX_POLICY_BYTES = 8 * 1024 * 1024
+
+
+@dataclass
+class PolicyMention:
+    sdk_id: str
+    term: str        # 政策里实际出现的写法
+    context: str     # 提及处原文片段，自己核对用
+    negated: bool = False
+
+
+def _core_name(name_zh: str) -> str:
+    core = name_zh.strip()
+    changed = True
+    while changed:
+        changed = False
+        for suffix in _POLICY_SUFFIXES:
+            if core.endswith(suffix) \
+                    and len(core) > len(suffix) + 1:
+                core = core[:-len(suffix)].strip()
+                changed = True
+    return core
+
+
+def _vendor_brand(vendor: str) -> str | None:
+    m = re.search(r"[（(]([^（）()]+)[）)]\s*$", vendor)
+    if not m:
+        return None
+    brand = m.group(1).strip().rstrip("+")
+    return brand if len(brand) >= 2 else None
+
+
+def _policy_terms(sdks):
+    """-> (精确词表 [(词, sdk id)], 品牌词表 {词: {sdk id}})。
+    精确词按长度降序，长的先占位：AMap Location SDK 里
+    的 amap 不该再算成高德地图。"""
+    cores: dict[str, set[str]] = {}
+    brands: dict[str, set[str]] = {}
+    for s in sdks:
+        cores.setdefault(_core_name(s["name_zh"]),
+                         set()).add(s["id"])
+        brand = _vendor_brand(s["vendor"])
+        if brand:
+            brands.setdefault(brand, set()).add(s["id"])
+    exact: list[tuple[str, str]] = []
+    brand_terms: dict[str, set[str]] = {}
+
+    def add_exact(term, sdk_id):
+        term = (term or "").strip()
+        if len(term) >= 2 and (term, sdk_id) not in exact:
+            exact.append((term, sdk_id))
+
+    for s in sdks:
+        sdk_id = s["id"]
+        add_exact(s["name_zh"], sdk_id)
+        add_exact(s["name_zh"].replace(" ", ""), sdk_id)
+        for part in s["name_en"].split(" / "):
+            add_exact(part, sdk_id)
+        add_exact(sdk_id, sdk_id)
+        for prefix in s["package_prefixes"]:
+            add_exact(prefix, sdk_id)
+        if s.get("privacy_url"):
+            add_exact(s["privacy_url"], sdk_id)
+        core = _core_name(s["name_zh"])
+        if len(cores[core]) == 1 \
+                and core.lower() not in _GENERIC_BRANDS:
+            add_exact(core, sdk_id)
+        else:
+            brand_terms.setdefault(core, set()).update(
+                cores[core])
+        brand = _vendor_brand(s["vendor"])
+        if brand:
+            if len(brands[brand]) == 1 \
+                    and brand.lower() not in _GENERIC_BRANDS:
+                add_exact(brand, sdk_id)
+            else:
+                brand_terms.setdefault(brand, set()).update(
+                    brands[brand])
+    # 品牌词如果同时是某个 SDK 的精确词（支付宝），
+    # 精确那边说了算
+    exact_words = {term.lower() for term, _ in exact}
+    brand_terms = {k: v for k, v in brand_terms.items()
+                   if k.lower() not in exact_words
+                   and len(k) >= 2}
+    exact.sort(key=lambda x: -len(x[0]))
+    return exact, brand_terms
+
+
+def _find_term(text_low: str, term: str):
+    """词在文本里的所有出现位置（最多 20 处）。
+    纯 ASCII 词要求词边界，amap 不能命中 amapx，
+    gdt 不能命中一串字母中间。"""
+    needle = term.lower()
+    ascii_term = all(ord(c) < 128 for c in needle)
+    out = []
+    start = 0
+    while len(out) < 20:
+        i = text_low.find(needle, start)
+        if i < 0:
+            break
+        if ascii_term:
+            before = text_low[i - 1] if i > 0 else ""
+            after = text_low[i + len(needle)] \
+                if i + len(needle) < len(text_low) else ""
+            if (before.isalnum() or before == "_") \
+                    or (after.isalnum() or after == "_"):
+                start = i + 1
+                continue
+        out.append(i)
+        start = i + len(needle)
+    return out
+
+
+def _context(text: str, pos: int, length: int) -> str:
+    """提及处所在句，太长就截提及前后一段。"""
+    start = max(text.rfind(c, 0, pos) for c in "。；;\n") + 1
+    ends = [text.find(c, pos + length) for c in "。；;\n"]
+    ends = [e for e in ends if e >= 0]
+    end = min(ends) if ends else len(text)
+    snippet = text[start:end].strip()
+    if len(snippet) > 90:
+        lo = max(0, pos - start - 35)
+        snippet = ("…" if lo else "") \
+            + snippet[lo:lo + 90] + "…"
+    return snippet
+
+
+def _is_negated(text: str, pos: int, length: int) -> bool:
+    start = max(text.rfind(c, 0, pos) for c in "。；;\n") + 1
+    ends = [text.find(c, pos + length) for c in "。；;\n"]
+    ends = [e for e in ends if e >= 0]
+    end = min(ends) if ends else len(text)
+    return bool(_NEGATION.search(text[start:end]))
+
+
+def check_policy(matches: list[Match], text: str,
+                 sdks: list[dict]) -> CheckResult:
+    """检出结果跟隐私政策正文对账。精确提及算申报，
+    只提品牌不算（单独列），否定句里的提及不算。"""
+    if not text.strip():
+        raise ValueError("privacy policy text is empty")
+    exact_terms, brand_terms = _policy_terms(sdks)
+    text_low = text.lower()
+    claimed: list[tuple[int, int]] = []  # 已被精确词占的位置
+    mentions: dict[str, list[PolicyMention]] = {}
+    negated: list[PolicyMention] = []
+
+    def overlaps(pos, length):
+        return any(pos < e and s < pos + length
+                   for s, e in claimed)
+
+    for term, sdk_id in exact_terms:
+        for pos in _find_term(text_low, term):
+            if overlaps(pos, len(term)):
+                continue
+            claimed.append((pos, pos + len(term)))
+            mention = PolicyMention(
+                sdk_id, text[pos:pos + len(term)],
+                _context(text, pos, len(term)),
+                _is_negated(text, pos, len(term)))
+            if mention.negated:
+                negated.append(mention)
+            else:
+                mentions.setdefault(sdk_id, []).append(mention)
+
+    brand_mentions = []
+    for term, sdk_ids in sorted(brand_terms.items()):
+        for pos in _find_term(text_low, term):
+            if overlaps(pos, len(term)):
+                continue
+            if _is_negated(text, pos, len(term)):
+                continue
+            brand_mentions.append({
+                "term": text[pos:pos + len(term)],
+                "sdk_ids": sorted(sdk_ids),
+                "context": _context(text, pos, len(term)),
+            })
+            break  # 一个品牌词报一处就够看清了
+
+    result = CheckResult(is_policy=True, mentions=mentions,
+                         brand_mentions=brand_mentions,
+                         negated_mentions=negated)
+    detected_ids = set()
+    for m in matches:
+        if m.confidence == "low":
+            result.candidates.append(m)
+            continue
+        detected_ids.add(m.sdk["id"])
+        if m.sdk["id"] in mentions:
+            result.ok.append(m)
+        else:
+            result.undeclared.append(m)
+    by_id = {s["id"]: s for s in sdks}
+    for sdk_id in mentions:
+        if sdk_id not in detected_ids:
+            result.declared_missing.append(
+                (by_id[sdk_id]["name_zh"], sdk_id))
+    return result
+
+
+def read_policy_text(path: str | Path) -> str:
+    """读隐私政策文件。html 剥标签（script/style 整段扔），
+    编码先 utf-8 再 gb18030——国内政策 txt 是 GBK 的不少，
+    直接报错等于没法用。"""
+    p = Path(path)
+    size = p.stat().st_size
+    if size > MAX_POLICY_BYTES:
+        raise ValueError(
+            f"{p.name} is {size} bytes, too big for a "
+            f"privacy policy (cap {MAX_POLICY_BYTES})")
+    raw = p.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode("gb18030")
+        except UnicodeDecodeError:
+            raise ValueError(
+                f"{p.name}: not UTF-8 or GB18030 text") \
+                from None
+    if p.suffix.lower() in (".html", ".htm") \
+            or text.lstrip().lower().startswith(
+                ("<!doctype html", "<html")):
+        text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ",
+                      text)
+        text = re.sub(
+            r"(?i)</(p|div|li|tr|h[1-6]|section|article)>"
+            r"|<br\s*/?>", "\n", text)
+        text = re.sub(r"<[^>]+>", " ", text)
+        text = _html.unescape(text)
+    return text
+
+
+def policy_to_markdown(result: CheckResult,
+                       input_name: str = "",
+                       allowed: set[str] | None = None) -> str:
+    allowed = allowed or set()
+    lines = [f"## 隐私政策对账：{_esc(input_name)}"
+             if input_name else "## 隐私政策对账", ""]
+    if result.undeclared:
+        lines.append(
+            f"⚠️ 检出但政策里没提 {len(result.undeclared)} 个，"
+            "政策的 SDK 清单没跟着包走，交上去大概率被"
+            "打回来：")
+        lines.append("")
+        lines.append("| SDK | 置信度 | 证据 |")
+        lines.append("|---|---|---|")
+        for m in result.undeclared:
+            s = m.sdk
+            tag = " (allowlisted)" if s["id"] in allowed else ""
+            lines.append("| {} | {} | {} |".format(
+                _esc(f"{s['name_zh']} ({s['name_en']})"),
+                m.confidence + tag,
+                _esc(", ".join(m.evidence))))
+        lines.append("")
+    else:
+        lines.append("✅ 检出的 SDK 政策里都提到了。")
+        lines.append("")
+    if result.ok:
+        lines.append(f"政策已提及且检出 {len(result.ok)} 个：")
+        lines.append("")
+        for m in result.ok:
+            first = result.mentions[m.sdk["id"]][0]
+            lines.append("- {}（政策写法「{}」）：{}".format(
+                _esc(m.sdk["name_zh"]), _esc(first.term),
+                _esc(first.context)))
+        lines.append("")
+    # 只提品牌、且品牌底下有检出但没精确提及的 SDK：
+    # 这堆最容易自以为写了其实没写清
+    undeclared_ids = {m.sdk["id"] for m in result.undeclared}
+    vague = [b for b in result.brand_mentions
+             if undeclared_ids & set(b["sdk_ids"])]
+    if vague:
+        lines.append("政策里只提了品牌、没提具体 SDK 的"
+                     "（不算申报，商店要具体产品名）：")
+        lines.append("")
+        for b in vague:
+            ids = "、".join(sorted(
+                undeclared_ids & set(b["sdk_ids"])))
+            lines.append("- 「{}」可能指 {}：{}".format(
+                _esc(b["term"]), _esc(ids),
+                _esc(b["context"])))
+        lines.append("")
+    if result.negated_mentions:
+        lines.append("政策里在否定句中提到的（不算申报，"
+                     "确认是真没接、不是写反了）：")
+        lines.append("")
+        for mention in result.negated_mentions:
+            lines.append("- {}（{}）：{}".format(
+                _esc(mention.term), _esc(mention.sdk_id),
+                _esc(mention.context)))
+        lines.append("")
+    if result.declared_missing:
+        lines.append(
+            f"政策提了但没检出 {len(result.declared_missing)} "
+            "个（可能早就删了政策没改，也可能混淆/静态"
+            "链接扫不到，确认后改政策或留着）：")
+        lines.append("")
+        for entry, sdk_id in result.declared_missing:
+            first = result.mentions[sdk_id][0]
+            lines.append("- {}（数据集 id: {}，政策写法"
+                         "「{}」）：{}".format(
+                             _esc(entry), _esc(sdk_id),
+                             _esc(first.term),
+                             _esc(first.context)))
+        lines.append("")
+    if result.candidates:
+        names = "、".join(
+            f"{m.sdk['name_zh']} ({m.sdk['name_en']})"
+            for m in result.candidates)
+        lines.append(
+            f"low 候选 {len(result.candidates)} 个不算漏提，"
+            f"但确认一下是不是真接了：{names}。")
+        lines.append("")
+    lines.append("> 提及只证明政策里写了这个名字，写没写清"
+                 "收集什么、给谁、怎么关，还得自己看那一节。")
+    for w in result.warnings:
+        lines.append(f"> ⚠️ {_esc(w)}")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def policy_to_json(result: CheckResult,
+                   allowed: set[str] | None = None) -> str:
+    allowed = allowed or set()
+
+    def brief(m: Match):
+        return {"id": m.sdk["id"], "name_zh": m.sdk["name_zh"],
+                "name_en": m.sdk["name_en"],
+                "confidence": m.confidence,
+                "evidence": m.evidence,
+                **({"allowed": True}
+                   if m.sdk["id"] in allowed else {})}
+
+    def mention_dict(mention: PolicyMention):
+        return {"id": mention.sdk_id, "term": mention.term,
+                "context": mention.context,
+                "negated": mention.negated}
+
+    payload = {
+        "policy": True,
+        "undeclared": [brief(m) for m in result.undeclared],
+        "ok": [brief(m) for m in result.ok],
+        "mentioned_missing": [
+            {"declared": entry, "id": sdk_id}
+            for entry, sdk_id in result.declared_missing],
+        "candidates": [brief(m) for m in result.candidates],
+        "mentions": {sdk_id: [mention_dict(m) for m in ms]
+                     for sdk_id, ms in result.mentions.items()},
+        "brand_mentions": result.brand_mentions,
+        "negated_mentions": [mention_dict(m)
+                             for m in result.negated_mentions],
+        "warnings": result.warnings,
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)

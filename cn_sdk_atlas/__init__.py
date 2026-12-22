@@ -41,6 +41,8 @@ from .unity import (
 )
 from .declared import (
     CheckResult, DeclaredRow, FieldIssue, FixedDeclaration,
+    PolicyMention, check_policy, policy_to_json,
+    policy_to_markdown, read_policy_text,
     build_fixed_declaration, check_declared,
     check_to_json, check_to_markdown, fixed_to_csv,
     fixed_to_markdown, fixed_to_tsv, parse_declared,
@@ -55,7 +57,7 @@ from .sarif import to_sarif
 from .snapshot import is_snapshot_path, load_snapshot
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.21.0"
+__version__ = "0.22.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -74,7 +76,10 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "FixedDeclaration", "build_fixed_declaration",
            "fixed_to_csv", "fixed_to_tsv",
            "fixed_to_markdown",
-           "check_declared", "parse_declared",
+           "check_declared", "check_policy",
+           "PolicyMention", "read_policy_text",
+           "policy_to_markdown", "policy_to_json",
+           "parse_declared",
            "parse_declared_rows", "read_declared_rows",
            "read_declared", "check_to_markdown", "check_to_json",
            "find_harmony_files", "harmony_file_kind",

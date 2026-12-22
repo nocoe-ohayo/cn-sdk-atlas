@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff 不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -376,6 +376,16 @@ cn-sdk-atlas check app.apk declared.txt --fix declared-fixed.md
 
 退出码看修完还剩什么。漏报补上了、空栏填上了就不红；数据集也没链接可填的那种（有 3 条还没核实到链接）修完还空着，照样 exit 1 并列出来，自己补。`--fix` 不许写回原申报表，先写新文件，你对完再替换，手填的版本别被冲掉。
 
+申报表之外还有一份要同步的：隐私政策正文。商店要求政策里列第三方 SDK 清单，包里多了一个、政策忘了改，一样被打回来。政策文本直接拿来对：
+
+```bash
+cn-sdk-atlas check app.apk 隐私政策.md --policy
+cn-sdk-atlas check app.apk policy.html          # html 自动按政策认，script 里的不算正文
+cn-sdk-atlas check app.apk policy.txt --policy --format json
+```
+
+口径分三档。政策里精确提到具体 SDK（「极光推送」「Bugly」、英文名、包名前缀、数据集登记的隐私链接都算）才算申报，提及处带原文片段，自己核对它是不是真在 SDK 清单那一节。只提品牌不算：「统计方面使用友盟提供的服务」分不清是统计还是推送，单独列出来照样 exit 1，商店要的是具体产品名。否定句不算：「我们不使用穿山甲」里的穿山甲不会被当成已申报，单独提醒你确认是不是真没接。政策提了但包里没检出的也列，可能是删了 SDK 政策没改。GBK 编码的 txt 能读。丑话：提及只证明政策里写了这个名字，收集什么、给谁、怎么关写没写清，还得自己看那一节；`--fix` 不改政策正文，跟 `--policy` 不能一起用。
+
 ## 上架海外的：privacy 隐私标签草稿
 
 国内商店那张表是五列。App Store 要填 App Privacy 隐私标签，Google Play 要填 Data safety，分类体系完全是另一套，手工把 device_id、location 翻过去又烦又漏。`privacy` 直接按两家的分类聚合检出的 SDK：
@@ -463,7 +473,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 416 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 425 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
