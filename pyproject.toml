@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cn-sdk-atlas"
-version = "0.32.0"
+version = "0.33.0"
 description = "which chinese sdks are inside an apk/aab/ipa, a lockfile (cocoapods/gradle/flutter/npm/nuget/vcpkg/conan) or a local aar/jar/xcframework? fingerprint list + declaration table"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
@@ -23,7 +23,7 @@ keywords = ["android", "apk", "aab", "sdk", "privacy", "fingerprint",
             "package-swift", "cartfile", "androidmanifest",
             "xcodeproj", "pbxproj", "bazel", "maven-install",
             "nuget", "csproj", "vcpkg", "conan", "desktop",
-            "docx", "declaration-table"]
+            "docx", "xlsx", "declaration-table"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",

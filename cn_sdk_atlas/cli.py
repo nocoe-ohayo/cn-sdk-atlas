@@ -5,7 +5,8 @@
     python -m cn_sdk_atlas scan app.aab          # AAB 也行，靠内容认
     python -m cn_sdk_atlas scan app.apk --format json
     python -m cn_sdk_atlas scan app.apk --format csv    # 申报表粘 Excel
-    python -m cn_sdk_atlas scan app.apk --format docx -o 申报.docx  # 交材料用的 Word 版，html 版打印成 PDF
+    python -m cn_sdk_atlas scan app.apk --format docx -o 申报.docx  # 交材料用的 Word 版，xlsx 版给 Excel，html 版打印成 PDF
+    python -m cn_sdk_atlas check app.apk 商店模板.xlsx  # 申报表 xlsx/docx 也能直接对账，不用另存 csv
     python -m cn_sdk_atlas scan app.apk --format sarif  # GitHub code scanning
     python -m cn_sdk_atlas scan Podfile.lock        # iOS 依赖清单也行，Podfile/Package.swift/Cartfile 声明版也行
     python -m cn_sdk_atlas scan gradle.lockfile     # Android 依赖也行
@@ -80,7 +81,8 @@ from .matrix import (build_matrix, check_expectations,
 from .privacy import privacy_to_json, privacy_to_markdown
 from .catalog import find_sdks, show_to_json, show_to_markdown
 from .office import (fixed_to_docx, fixed_to_html,
-                     to_declaration_docx, to_declaration_html)
+                     fixed_to_xlsx, to_declaration_docx,
+                     to_declaration_html, to_declaration_xlsx)
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
@@ -170,11 +172,12 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--format",
                         choices=["markdown", "json", "declaration",
                                  "csv", "tsv", "sarif",
-                                 "docx", "html"],
+                                 "docx", "xlsx", "html"],
                         default="markdown",
                         help="csv/tsv: declaration table for spreadsheets; "
-                             "docx/html: declaration table as Word "
-                             "document / printable HTML (docx needs -o); "
+                             "docx/xlsx/html: declaration table as Word "
+                             "document / Excel workbook / printable HTML "
+                             "(docx/xlsx need -o); "
                              "sarif: SARIF 2.1.0 for code scanning")
     p_scan.add_argument("-o", "--output", help="write result to file instead of stdout")
     p_scan.add_argument(
@@ -246,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
                                      "as scan)")
     p_check.add_argument("declared", help="declared SDK list: "
                                           "declaration csv/tsv/"
-                                          "markdown, scan json, "
+                                          "markdown/xlsx/docx, scan json, "
                                           "one name/id per line, "
                                           "or (with --policy) "
                                           "privacy policy text")
@@ -266,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     p_check.add_argument(
         "--fix", metavar="PATH",
         help="write a fixed declaration table "
-             "(.csv/.tsv/.md/.docx/.html): "
+             "(.csv/.tsv/.md/.docx/.xlsx/.html): "
              "undeclared SDKs added, blank fields filled, "
              "your filled fields untouched "
              "(修好的申报表写到这个文件)")
@@ -433,10 +436,11 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     perms = result.permissions if args.permissions else None
-    if args.format == "docx" and not args.output:
+    if args.format in ("docx", "xlsx") and not args.output:
         # 二进制往终端里倒没意义，还可能把终端弄乱
-        print("error: --format docx needs -o FILE.docx "
-              "(二进制不往终端倒)", file=sys.stderr)
+        print(f"error: --format {args.format} needs "
+              f"-o FILE.{args.format} (二进制不往终端倒)",
+              file=sys.stderr)
         return 2
     out = {
         "json": lambda: to_json(
@@ -463,6 +467,10 @@ def main(argv: list[str] | None = None) -> int:
             source_kind=result.kind, permissions=perms,
             permissions_known=result.permissions_known),
         "docx": lambda: to_declaration_docx(
+            matches, apk.name, warnings, unknown, allowed,
+            source_kind=result.kind, permissions=perms,
+            permissions_known=result.permissions_known),
+        "xlsx": lambda: to_declaration_xlsx(
             matches, apk.name, warnings, unknown, allowed,
             source_kind=result.kind, permissions=perms,
             permissions_known=result.permissions_known),
@@ -615,9 +623,9 @@ def _check(args, sdks) -> int:
     fix_suffix = Path(args.fix).suffix.lower() if args.fix else ""
     if args.fix and fix_suffix not in (".csv", ".tsv", ".md",
                                        ".markdown", ".docx",
-                                       ".html", ".htm"):
+                                       ".xlsx", ".html", ".htm"):
         print("error: --fix path must end in .csv, .tsv, "
-              ".md, .docx or .html (格式看后缀)",
+              ".md, .docx, .xlsx or .html (格式看后缀)",
               file=sys.stderr)
         return 2
     if args.fix and _would_overwrite(args.fix, inputs,
@@ -637,6 +645,14 @@ def _check(args, sdks) -> int:
     # .html/.htm 基本只会是存下来的政策页，不用再加 --policy
     policy_mode = args.policy or declared_path.suffix.lower() \
         in (".html", ".htm")
+    if args.policy and declared_path.suffix.lower() in (
+            ".xlsx", ".docx"):
+        print("error: --policy reads policy prose; "
+              ".xlsx/.docx here is a declaration table, "
+              "drop --policy to check it as a table "
+              "(表格直接对账，不用 --policy)",
+              file=sys.stderr)
+        return 2
     if policy_mode and args.fix:
         print("error: --fix writes a declaration table, "
               "it doesn't rewrite your privacy policy; "
@@ -669,6 +685,8 @@ def _check(args, sdks) -> int:
             if fix_suffix in (".md", ".markdown") \
             else fixed_to_docx(fixed) \
             if fix_suffix == ".docx" \
+            else fixed_to_xlsx(fixed) \
+            if fix_suffix == ".xlsx" \
             else fixed_to_html(fixed) \
             if fix_suffix in (".html", ".htm") \
             else fixed_to_csv(fixed)

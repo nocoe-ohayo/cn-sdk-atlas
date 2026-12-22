@@ -66,13 +66,15 @@ from .bazel import (bazel_kind, find_bazel_files, scan_bazel,
 from .desktop import (desktop_kind, find_desktop_files,
                       scan_desktop, scan_desktop_detailed)
 from .office import (fixed_to_docx, fixed_to_html,
-                     to_declaration_docx, to_declaration_html)
+                     fixed_to_xlsx, read_office_rows,
+                     to_declaration_docx, to_declaration_html,
+                     to_declaration_xlsx)
 from .sarif import to_sarif
 from .snapshot import (is_snapshot_path, load_snapshot,
                        looks_like_snapshot)
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.32.0"
+__version__ = "0.33.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -104,8 +106,9 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "diff_to_json", "to_markdown", "to_json",
            "to_declaration", "to_declaration_csv",
            "to_declaration_tsv", "to_declaration_docx",
-           "to_declaration_html", "fixed_to_docx",
-           "fixed_to_html", "to_sarif",
+           "to_declaration_html", "to_declaration_xlsx",
+           "fixed_to_docx", "fixed_to_html",
+           "fixed_to_xlsx", "read_office_rows", "to_sarif",
            "is_sensitive_permission",
            "permissions_to_markdown",
            "to_cyclonedx", "to_spdx", "build_privacy_report",

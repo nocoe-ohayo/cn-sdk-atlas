@@ -3,6 +3,7 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
+0.33.0 新加的在主 README 里：申报表能出 xlsx 了（正式表/低置信/说明分 sheet，表头冻结带筛选，格子写死文本不当公式），check 能直接拿商店的 .xlsx 模板和 Word 里改完的 .docx 对账不用另存 csv，说明 sheet/标题行/超链接真链接都认，老 .xls 明确报错；自己导出表里的低置信区整区不算已申报，剪到正式区才算。
 0.32.0 新加的在主 README 里：申报表能出 docx/html 了，`scan --format docx -o 申报.docx`（Word/WPS/LibreOffice 能开，横向 A4 表头跨页重复）、`--format html` 浏览器打印成 PDF，`check --fix 申报.docx` 修好的表也能直接出这两种；口径跟 Markdown 版一致，低置信单独一节、表尾丑话一条不少。docs/launch.md 是推广文案草稿，还没发。
 0.31.0 新加的在主 README 里：桌面工程能扫了，`.csproj`（.fsproj/.vbproj 也行）/`packages.lock.json`/`packages.config`/`vcpkg.json`/`conanfile.txt`/`.py` 按包名品牌词认（词段 high、子串沾边 medium，驼峰拆段），测试工程/host/build 依赖只给 medium，Directory.Packages.props 只是版本目录不报 SDK、扫目录时给 csproj 补版本，服务端 API 客户端也会命中的丑话写进警告，show 多了桌面覆盖一行。
 0.30.0 新加的在主 README 里：一键演示 `python3 examples/run_demo.py`，合成工程（Android build.gradle + iOS Podfile.lock，极光/友盟/Bugly）从扫、生成申报表、故意填错的表对账红、--fix 修表、再对绿到隐私标签草稿六步真跑，exit code 对不上脚本自己报错；没装包也能跑。

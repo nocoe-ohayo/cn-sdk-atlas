@@ -7,9 +7,11 @@
 
     cn-sdk-atlas check app.apk declared.csv
 
-declared 那份认四种长相：自己导出的申报表 csv/tsv、
-申报表 markdown、scan 的 json 输出、或者一行一个
-SDK 名字/id 的纯文本。名字怎么对：数据集 id、中文名、
+declared 那份认这些长相：自己导出的申报表 csv/tsv、
+申报表 markdown、商店模板的 .xlsx、Word 里改完的
+.docx、scan 的 json 输出、或者一行一个 SDK 名字/id
+的纯文本。自己导出表里的低置信区不算已申报，确认
+完剪到正式区才算。名字怎么对：数据集 id、中文名、
 英文名都认，大小写和括号后缀不敏感（「极光推送 (JPush)」
 和「极光推送」是一回事）。对不上的申报行单独列出来——
 可能是数据集没收录的 SDK，也可能是名字写错了，
@@ -150,22 +152,55 @@ def _clean_cell(cell: str) -> str:
     return cell[1:] if cell.startswith("'") else cell
 
 
+# 不是申报表的表头（未知包前缀那张、权限清单那种）。
+# 认出来就把栏位映射清掉，后面的行别按上一张表的
+# 栏位硬套——未知前缀被当申报行是纯噪声
+_OTHER_HEADERS = {"包前缀", "类数", "样例类", "检测置信度",
+                  "confidence", "权限", "permission"}
+
+
 def _rows_from_table(table: list[list[str]]) -> list[DeclaredRow]:
     rows = []
     columns: dict[int, str] | None = None
+    # 商店模板常在表头上面压一行标题（「第三方 SDK 清单」
+    # 合并单元格那种）。表里后面有正经表头时，表头上面
+    # 的行是标题不是申报条目；整张表没表头才按第一列
+    # 是名字认
+    has_header = any(
+        "name" in {_HEADER_FIELDS.get(_clean_cell(c).lower())
+                   for c in cells}
+        for cells in table)
+    seen_header = False
     for cells in table:
         cells = [_clean_cell(c) for c in cells]
         if not cells or not any(cells):
             continue
         if set(cells[0]) <= set("-: "):
             continue  # markdown 分隔行
+        if cells[0].startswith(_CANDIDATE_MARKER):
+            # 自己导出的表低置信区在标记下面，整区都不算
+            # 已申报——确认完哪行是真的，整行剪到标记
+            # 上面才算。以前这里只跳标记行，候选行照样
+            # 被读成申报，拿自己的表对账永远不红
+            break
         header = {i: _HEADER_FIELDS[c.lower()]
                   for i, c in enumerate(cells)
                   if c.lower() in _HEADER_FIELDS}
         if "name" in header.values():
-            columns = header  # 表头（低置信区会重复一遍）
+            columns = header  # 表头（多 sheet/多表会重复）
+            seen_header = True
             continue
-        if cells[0].startswith(_CANDIDATE_MARKER):
+        if has_header and not seen_header:
+            continue  # 表头上面的标题行
+        known = sum(1 for c in cells
+                    if c.lower() in _HEADER_FIELDS
+                    or c.lower() in _OTHER_HEADERS)
+        if known >= 2:
+            # 一张没有名字栏的表（未知前缀那种），它下面
+            # 的行不是申报行，等下一张申报表表头再认
+            columns = {}
+            continue
+        if columns is not None and not columns:
             continue
         if columns:
             values = {f: (cells[i] if i < len(cells) else "")
@@ -274,6 +309,22 @@ def read_declared_rows(path: str | Path) -> list[DeclaredRow]:
         raise ValueError(
             f"{p.name} is {size} bytes, too big for a declared "
             f"list (cap {MAX_DECLARED_BYTES})")
+    if p.suffix.lower() in (".xlsx", ".docx"):
+        # 商店模板是 Excel、材料在 Word 里改完的，直接读
+        # 表格，不用先另存 csv（另存最容易存错 sheet）。
+        # 说明/待确认 sheet 和低置信区不算已申报，office
+        # 那边和 _rows_from_table 各挡一层
+        from .office import read_office_rows
+        rows = _rows_from_table(read_office_rows(p))
+        if not rows:
+            raise ValueError(
+                f"{p.name}: no SDK rows in declaration table "
+                "(表头得有 SDK 名称那一栏）")
+        return rows
+    if p.suffix.lower() == ".xls":
+        raise ValueError(
+            f"{p.name}: 老 .xls 二进制格式读不了，另存成 "
+            ".xlsx 或 csv 再对账")
     try:
         text = p.read_bytes().decode("utf-8-sig")
     except UnicodeDecodeError:

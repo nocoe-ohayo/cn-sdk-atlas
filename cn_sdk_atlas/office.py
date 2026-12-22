@@ -1,15 +1,21 @@
-"""申报表出 docx / html：商店和工信部那边要交的格式。
+"""申报表出 docx / xlsx / html，还能把改完的表读回来。
 
 Markdown/csv/tsv 适合自己看和粘表格，但真交材料时
-经常要 Word 文档，或者打印成 PDF。docx 本质是 zip
-里装 XML，手写最小可用的一份（正文+表格+样式），
-不引依赖，Word/WPS/LibreOffice 都能开。html 是单
-文件内联样式，浏览器打开打印就是 PDF，表格边框
-和分页都照顾了。
+经常要 Word 文档，或者打印成 PDF。docx/xlsx 本质
+都是 zip 里装 XML，手写最小可用的一份，不引依赖，
+Word/WPS/Excel/LibreOffice 都能开。html 是单文件
+内联样式，浏览器打开打印就是 PDF，表格边框和分页
+都照顾了。
+
+反过来也一样：商店给的模板是 Excel、材料在 Word
+里改完的，check 直接拿 .xlsx/.docx 对账，不用先
+另存成 csv 再对（另存那步最容易存错 sheet/编码）。
 
     cn-sdk-atlas scan app.apk --format docx -o 申报.docx
+    cn-sdk-atlas scan app.apk --format xlsx -o 申报.xlsx
     cn-sdk-atlas scan app.apk --format html -o 申报.html
-    cn-sdk-atlas check app.apk declared.csv --fix 申报.docx
+    cn-sdk-atlas check app.apk 商店模板.xlsx
+    cn-sdk-atlas check app.apk 改完的申报.docx --fix 修好.xlsx
 
 丑话照旧：格式换了口径没换。低置信候选单独一节
 不混进正式表，表尾丑话跟 Markdown 版共用同一份
@@ -22,6 +28,8 @@ import html as _html
 import io
 import re
 import zipfile
+import xml.etree.ElementTree as _ET
+from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
 from .detector import (
@@ -319,3 +327,487 @@ def fixed_to_html(fixed) -> str:
     """check --fix 修好的表出 html。"""
     blocks = _fixed_blocks(fixed)
     return _blocks_to_html(blocks, blocks[0][1])
+
+
+# ---- xlsx：zip + SpreadsheetML，同样手写 ----
+#
+# 格子全用 inlineStr：以 = 开头的内容就是文字，不会被
+# Excel 当公式算（csv 那边靠前导单引号掐，xlsx 这边
+# 类型写死更干净）。正式表一个 sheet，低置信候选单独
+# 一个 sheet，丑话/警告/权限进「说明」sheet——check
+# 读回来时只认申报 sheet，候选不会被当成已申报。
+
+_XLSX_STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9E2F3"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thin"><color rgb="FF999999"/></left><right style="thin"><color rgb="FF999999"/></right><top style="thin"><color rgb="FF999999"/></top><bottom style="thin"><color rgb="FF999999"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"><alignment vertical="top" wrapText="1"/></xf></cellXfs></styleSheet>
+"""
+
+# 六栏宽度（字符数）：名称/提供方/目的/类型/链接/置信度
+_XLSX_WIDTHS = [22, 34, 48, 30, 42, 26]
+
+
+def _col_letter(idx: int) -> str:
+    letters = ""
+    idx += 1
+    while idx:
+        idx, rem = divmod(idx - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def _xlsx_sheet(rows, widths=None, header=True) -> str:
+    out = ['<?xml version="1.0" encoding="UTF-8" '
+           'standalone="yes"?>',
+           '<worksheet xmlns="http://schemas.openxmlformats'
+           '.org/spreadsheetml/2006/main">',
+           '<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>']
+    if widths:
+        out.append("<cols>" + "".join(
+            f'<col min="{i + 1}" max="{i + 1}" '
+            f'width="{w}" customWidth="1"/>'
+            for i, w in enumerate(widths)) + "</cols>")
+    if header and rows:
+        # 表头冻结，表长了往下滚也知道哪栏是啥
+        out.append('<sheetViews><sheetView '
+                   'workbookViewId="0"><pane ySplit="1" '
+                   'topLeftCell="A2" activePane="bottomLeft" '
+                   'state="frozen"/></sheetView></sheetViews>')
+    out.append("<sheetData>")
+    for r, row in enumerate(rows):
+        style = 1 if (header and r == 0) else (0 if widths else 2)
+        cells = []
+        for c, cell in enumerate(row):
+            ref = f"{_col_letter(c)}{r + 1}"
+            cells.append(
+                f'<c r="{ref}" t="inlineStr" s="{style}">'
+                f'<is><t xml:space="preserve">'
+                f"{_xml_escape(_clean(cell))}</t></is></c>")
+        out.append(f'<row r="{r + 1}">{"".join(cells)}</row>')
+    out.append("</sheetData>")
+    if header and rows:
+        last = f"{_col_letter(max(len(r) for r in rows) - 1)}" \
+               f"{len(rows)}"
+        out.append(f'<autoFilter ref="A1:{last}"/>')
+    out.append('<pageSetup orientation="landscape" '
+               'paperSize="9" fitToWidth="1" fitToHeight="0"/>')
+    out.append("</worksheet>")
+    return "".join(out)
+
+
+def _sheets_to_xlsx(sheets) -> bytes:
+    """[(sheet 名, rows, widths|None, 有表头?)] -> xlsx。"""
+    overrides = "".join(
+        f'<Override PartName="/xl/worksheets/sheet{i + 1}.xml" '
+        'ContentType="application/vnd.openxmlformats-'
+        'officedocument.spreadsheetml.worksheet+xml"/>'
+        for i in range(len(sheets)))
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" '
+        'standalone="yes"?>\n'
+        '<Types xmlns="http://schemas.openxmlformats.org/'
+        'package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/'
+        'vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType='
+        '"application/vnd.openxmlformats-officedocument.'
+        'spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType='
+        '"application/vnd.openxmlformats-officedocument.'
+        'spreadsheetml.styles+xml"/>' + overrides + "</Types>\n")
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" '
+        'standalone="yes"?>\n'
+        '<Relationships xmlns="http://schemas.openxmlformats'
+        '.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.'
+        'openxmlformats.org/officeDocument/2006/relationships/'
+        'officeDocument" Target="xl/workbook.xml"/>'
+        "</Relationships>\n")
+    wb_sheets = "".join(
+        f'<sheet name="{_xml_escape(_clean(name))}" '
+        f'sheetId="{i + 1}" r:id="rId{i + 1}"/>'
+        for i, (name, *_rest) in enumerate(sheets))
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" '
+        'standalone="yes"?>\n'
+        '<workbook xmlns="http://schemas.openxmlformats.org/'
+        'spreadsheetml/2006/main" xmlns:r="http://schemas.'
+        'openxmlformats.org/officeDocument/2006/relationships">'
+        f"<sheets>{wb_sheets}</sheets></workbook>")
+    wb_rels = (
+        '<?xml version="1.0" encoding="UTF-8" '
+        'standalone="yes"?>\n'
+        '<Relationships xmlns="http://schemas.openxmlformats'
+        '.org/package/2006/relationships">'
+        + "".join(
+            f'<Relationship Id="rId{i + 1}" Type="http://'
+            'schemas.openxmlformats.org/officeDocument/2006/'
+            'relationships/worksheet" '
+            f'Target="worksheets/sheet{i + 1}.xml"/>'
+            for i in range(len(sheets)))
+        + f'<Relationship Id="rId{len(sheets) + 1}" Type='
+          '"http://schemas.openxmlformats.org/officeDocument/'
+          '2006/relationships/styles" Target="styles.xml"/>'
+          "</Relationships>\n")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("xl/workbook.xml", workbook)
+        z.writestr("xl/_rels/workbook.xml.rels", wb_rels)
+        z.writestr("xl/styles.xml", _XLSX_STYLES)
+        for i, (_name, rows, widths, header) in enumerate(sheets):
+            z.writestr(f"xl/worksheets/sheet{i + 1}.xml",
+                       _xlsx_sheet(rows, widths, header))
+    return buf.getvalue()
+
+
+def _notes_sheet_rows(blocks):
+    """_sections/_fixed_blocks 里非表格的块 -> 说明 sheet
+    的行。未知包前缀表也摊进来，一行一个，丑话一条不少。"""
+    rows = []
+    for kind, payload in blocks:
+        if kind == "table":
+            continue  # 正式表单独一个 sheet
+        if kind == "bullet":
+            rows.append(["• " + payload])
+        else:
+            rows.append([payload])
+    return rows
+
+
+def to_declaration_xlsx(matches: list[Match], apk_name: str = "",
+                        warnings=None, unknown=None,
+                        allowed=None, source_kind=None,
+                        permissions=None,
+                        permissions_known=True) -> bytes:
+    """申报表 xlsx 版。正式表/低置信/说明分 sheet，
+    交材料和读回来对账都方便。"""
+    blocks = _sections(matches, apk_name, warnings, unknown,
+                       allowed, source_kind, permissions,
+                       permissions_known)
+    confirmed = [m for m in matches if m.confidence != "low"]
+    candidates = [m for m in matches if m.confidence == "low"]
+    main_rows = [list(DECLARATION_HEADER)] + [
+        _declaration_row(m, allowed) for m in confirmed]
+    sheets = [("申报清单", main_rows, _XLSX_WIDTHS, True)]
+    if candidates:
+        sheets.append((
+            "待人工确认",
+            [list(DECLARATION_HEADER)] + [
+                _declaration_row(m, allowed)
+                for m in candidates],
+            _XLSX_WIDTHS, True))
+    notes = _notes_sheet_rows(blocks)
+    unknown = _unknown_of(matches, unknown)
+    if unknown:
+        notes.append(["未知包前缀候选（数据集未收录，勿直接申报）"])
+        notes += [[f"{c['prefix']}（{c['class_count']} 个类，"
+                   f"样例 {', '.join(c.get('sample_classes', []))}）"]
+                  for c in unknown]
+    sheets.append(("说明", notes, [110], False))
+    return _sheets_to_xlsx(sheets)
+
+
+def fixed_to_xlsx(fixed) -> bytes:
+    """check --fix 修好的表出 xlsx。"""
+    blocks = _fixed_blocks(fixed)
+    sheets = [("申报清单",
+               [list(DECLARATION_HEADER)] + fixed.rows,
+               _XLSX_WIDTHS, True),
+              ("说明", _notes_sheet_rows(blocks), [110], False)]
+    return _sheets_to_xlsx(sheets)
+
+
+# ---- 读回来：xlsx / docx 申报表 -> 行列 ----
+#
+# 商店模板和改完的材料大多是这两种。只读表格格子，
+# 不执行公式（公式格子读缓存值，没有缓存就空着，
+# 不替 Excel 算）。zip 里 XML 解压有封顶，实体声明
+# 直接拒——申报表里塞 <!ENTITY> 的不是正经模板。
+
+_MAX_OFFICE_PART = 64 * 1024 * 1024
+_MAX_OFFICE_PARTS = 2000
+# 这些 sheet 是说明/候选，不是申报清单，读回来跳过，
+# 不然自己生成的候选 sheet 会把 low 候选算成已申报
+_SKIP_SHEETS = {"说明", "待人工确认", "待确认", "notes",
+                "note", "readme", "填写说明", "须知"}
+
+
+def _office_zip(data: bytes, name: str) -> zipfile.ZipFile:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        raise ValueError(
+            f"{name}: not a valid Office file (zip 打不开，"
+            "是不是改了后缀的别的格式？老 .xls 先另存成 "
+            ".xlsx 或 csv）") from None
+    if len(zf.namelist()) > _MAX_OFFICE_PARTS:
+        raise ValueError(f"{name}: too many parts in zip")
+    return zf
+
+
+def _office_part(zf: zipfile.ZipFile, part: str,
+                 name: str) -> bytes:
+    try:
+        info = zf.getinfo(part)
+    except KeyError:
+        raise ValueError(
+            f"{name}: missing {part}, doesn't look like "
+            "an Office table") from None
+    if info.file_size > _MAX_OFFICE_PART:
+        raise ValueError(
+            f"{name}: {part} expands to {info.file_size} "
+            "bytes, refusing to parse")
+    return zf.read(part)
+
+
+def _office_xml(data: bytes, name: str):
+    if b"<!ENTITY" in data:
+        raise ValueError(
+            f"{name}: XML entity declarations are not "
+            "accepted in a declaration table")
+    try:
+        return _ET.fromstring(data)
+    except _ET.ParseError as e:
+        raise ValueError(
+            f"{name}: broken XML inside ({e})") from None
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _rels(zf, part, name):
+    """rels 文件 -> {Id: Target}，没有就空。"""
+    try:
+        raw = _office_part(zf, part, name)
+    except ValueError:
+        return {}
+    root = _office_xml(raw, name)
+    return {el.get("Id"): el.get("Target")
+            for el in root if el.get("Id") and el.get("Target")}
+
+
+def _xlsx_shared_strings(zf, name):
+    if "xl/sharedStrings.xml" not in zf.namelist():
+        return []
+    root = _office_xml(
+        _office_part(zf, "xl/sharedStrings.xml", name), name)
+    out = []
+    for si in root:
+        if _local(si.tag) != "si":
+            continue
+        # 富文本是多个 r/t 拼的，phonetic 拼音注音不算正文
+        out.append("".join(
+            t.text or "" for t in si.iter()
+            if _local(t.tag) == "t"))
+    return out
+
+
+def _xlsx_cell_value(cell, shared, links):
+    kind = cell.get("t")
+    inline = next((el for el in cell
+                   if _local(el.tag) == "is"), None)
+    if inline is not None:
+        text = "".join(t.text or "" for t in inline.iter()
+                       if _local(t.tag) == "t")
+    else:
+        v = next((el for el in cell
+                  if _local(el.tag) == "v"), None)
+        raw = (v.text or "") if v is not None else ""
+        if kind == "s":
+            try:
+                text = shared[int(raw)]
+            except (ValueError, IndexError):
+                text = ""
+        elif kind in ("str", "e"):
+            text = raw if kind == "str" else ""
+        elif kind == "b":
+            text = "TRUE" if raw in ("1", "true") else "FALSE"
+        else:
+            # 数字格子：站点 id 这种整数别读成 123456.0
+            try:
+                num = float(raw)
+                text = str(int(num)) if num.is_integer() \
+                    and abs(num) < 1e15 else raw
+            except ValueError:
+                text = raw
+    link = links.get(cell.get("r"))
+    if link and not text.strip().lower().startswith(
+            ("http://", "https://")):
+        # 格子显示「隐私政策」四个字、真链接挂在超链接里，
+        # 对账要的是链接本身
+        return link
+    return text
+
+
+def _col_index(ref: str) -> int:
+    idx = 0
+    for ch in ref:
+        if not ch.isalpha():
+            break
+        idx = idx * 26 + (ord(ch.upper()) - 64)
+    return idx - 1
+
+
+def _xlsx_sheet_rows(zf, part, name, shared):
+    root = _office_xml(_office_part(zf, part, name), name)
+    rels = _rels(zf, part.rsplit("/", 1)[0]
+                 + "/_rels/" + part.rsplit("/", 1)[1] + ".rels",
+                 name)
+    links = {}
+    for el in root.iter():
+        if _local(el.tag) == "hyperlink" and el.get("ref"):
+            rid = next((v for k, v in el.attrib.items()
+                        if _local(k) == "id"), None)
+            if rid and rels.get(rid):
+                links[el.get("ref")] = rels[rid]
+    rows = []
+    for row in root.iter():
+        if _local(row.tag) != "row":
+            continue
+        cells: dict[int, str] = {}
+        next_col = 0
+        for cell in row:
+            if _local(cell.tag) != "c":
+                continue
+            ref = cell.get("r") or ""
+            col = _col_index(ref) if ref else next_col
+            if col < 0:
+                col = next_col
+            cells[col] = _xlsx_cell_value(cell, shared, links)
+            next_col = col + 1
+        if cells:
+            rows.append([cells.get(i, "")
+                         for i in range(max(cells) + 1)])
+    return rows
+
+
+def _read_xlsx_rows(data: bytes, name: str) -> list[list[str]]:
+    zf = _office_zip(data, name)
+    shared = _xlsx_shared_strings(zf, name)
+    sheets = []  # (sheet 名, part 路径)
+    if "xl/workbook.xml" in zf.namelist():
+        wb = _office_xml(
+            _office_part(zf, "xl/workbook.xml", name), name)
+        rels = _rels(zf, "xl/_rels/workbook.xml.rels", name)
+        for el in wb.iter():
+            if _local(el.tag) != "sheet":
+                continue
+            rid = next((v for k, v in el.attrib.items()
+                        if _local(k) == "id"), None)
+            target = rels.get(rid, "")
+            if target.startswith("/"):
+                part = target.lstrip("/")
+            elif target:
+                part = "xl/" + target.lstrip("./")
+            else:
+                continue
+            sheets.append((el.get("name") or "", part))
+    if not sheets:
+        sheets = [("", p) for p in sorted(zf.namelist())
+                  if re.fullmatch(
+                      r"xl/worksheets/sheet\d+\.xml", p)]
+    if not sheets:
+        raise ValueError(
+            f"{name}: no worksheet inside, doesn't look "
+            "like an .xlsx declaration table")
+    rows: list[list[str]] = []
+    for sheet_name, part in sheets:
+        if sheet_name.strip().lower() in _SKIP_SHEETS:
+            continue
+        if part not in zf.namelist():
+            continue
+        rows += _xlsx_sheet_rows(zf, part, name, shared)
+    if not rows:
+        raise ValueError(f"{name}: worksheets are empty")
+    return rows
+
+
+def _docx_cell_text(cell, rels):
+    parts = []
+
+    def walk(el):
+        tag = _local(el.tag)
+        if tag == "hyperlink":
+            rid = next((v for k, v in el.attrib.items()
+                        if _local(k) == "id"), None)
+            target = rels.get(rid, "")
+            inner = "".join(t.text or "" for t in el.iter()
+                            if _local(t.tag) == "t")
+            # 显示文字是「隐私政策」这种、真链接在 rels 里
+            # 时，对账要链接本身；显示的本来就是链接就用它
+            parts.append(target if target and not
+                         inner.strip().lower().startswith(
+                             ("http://", "https://"))
+                         else inner)
+            return
+        if tag == "t":
+            parts.append(el.text or "")
+            return
+        if tag in ("tab", "br"):
+            parts.append(" ")
+            return
+        if tag == "tbl":
+            return  # 嵌套表不算格子正文
+        for child in el:
+            walk(child)
+
+    walk(cell)
+    return "".join(parts).strip()
+
+
+def _read_docx_rows(data: bytes, name: str) -> list[list[str]]:
+    zf = _office_zip(data, name)
+    root = _office_xml(
+        _office_part(zf, "word/document.xml", name), name)
+    rels = _rels(zf, "word/_rels/document.xml.rels", name)
+    rows: list[list[str]] = []
+    # 只认顶层表格：嵌套表是排版把戏，格子里的表不算申报行
+    body = next((el for el in root.iter()
+                 if _local(el.tag) == "body"), root)
+    for tbl in body:
+        if _local(tbl.tag) != "tbl":
+            continue
+        for tr in tbl:
+            if _local(tr.tag) != "tr":
+                continue
+            cells = []
+            for tc in tr:
+                if _local(tc.tag) != "tc":
+                    continue
+                cells.append(_docx_cell_text(tc, rels))
+                # 横向合并的格子 gridSpan>1，后面补空位，
+                # 不然整行栏位全错位
+                span = 1
+                for el in tc.iter():
+                    if _local(el.tag) == "gridSpan":
+                        try:
+                            span = max(1, int(next(
+                                v for k, v in el.attrib.items()
+                                if _local(k) == "val")))
+                        except (StopIteration, ValueError):
+                            pass
+                        break
+                cells += [""] * (span - 1)
+            if any(cells):
+                rows.append(cells)
+    if not rows:
+        raise ValueError(
+            f"{name}: no table in this .docx — 申报清单"
+            "得是表格，正文段落对不了账")
+    return rows
+
+
+def read_office_rows(path: str | Path) -> list[list[str]]:
+    """申报表 .xlsx/.docx -> 行列（declared 那边再按
+    表头认栏）。格式看后缀，内容对不上直接报错。"""
+    p = Path(path)
+    data = p.read_bytes()
+    suffix = p.suffix.lower()
+    if suffix == ".xlsx":
+        return _read_xlsx_rows(data, p.name)
+    if suffix == ".docx":
+        return _read_docx_rows(data, p.name)
+    raise ValueError(f"{p.name}: not an .xlsx/.docx table")

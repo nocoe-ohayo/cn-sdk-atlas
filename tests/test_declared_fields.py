@@ -118,15 +118,16 @@ class DeclaredFieldsTest(unittest.TestCase):
         self.assertEqual(parse_declared(text), ["极光推送"])
 
     def test_parse_own_export_roundtrip(self):
-        # 自己导出的申报表拿回来对账：低置信标记行和重复
-        # 表头不能变成申报条目，字段应该基本对得上
+        # 自己导出的申报表拿回来对账：低置信区整区不算
+        # 已申报（标记写着勿直接申报，确认完剪到正式区
+        # 才算；以前候选行被读成申报行，--fix 还会把
+        # low 候选原样写进修好版正式表）。字段基本对得上
         matches = MATCHES + [Match(
             sdk=BY_ID["umeng-push"],
             evidence=["meta-shared:UMENG_APPKEY"])]
         text = to_declaration_csv(matches)
         rows = parse_declared_rows(text)
-        self.assertEqual([r.name for r in rows],
-                         ["极光推送", "友盟推送"])
+        self.assertEqual([r.name for r in rows], ["极光推送"])
         r = check_declared(matches, [x.name for x in rows],
                            SDKS, rows=rows)
         errors = [i for i in r.field_issues

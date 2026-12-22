@@ -114,6 +114,7 @@ python3 -m cn_sdk_atlas scan app.aab --format declaration   # aab 一样
 python3 -m cn_sdk_atlas scan app.apk --format csv -o 申报.csv  # 同一张表，粘 Excel 用
 python3 -m cn_sdk_atlas scan app.apk --format tsv           # 或者 tsv 直接粘，和浏览器版逐字一致
 python3 -m cn_sdk_atlas scan app.apk --format docx -o 申报.docx  # 交材料用的 Word 版，横向 A4 表头跨页重复
+python3 -m cn_sdk_atlas scan app.apk --format xlsx -o 申报.xlsx  # Excel 版，正式表/低置信/说明分 sheet
 python3 -m cn_sdk_atlas scan app.apk --format html -o 申报.html  # 单文件 html，浏览器打印就是 PDF
 python3 -m cn_sdk_atlas scan app.apk --format json          # 给程序吃的
 python3 -m cn_sdk_atlas scan app.apk -o report.md           # 写文件，不会覆盖 apk 和数据集本身
@@ -126,7 +127,7 @@ python3 -m cn_sdk_atlas list --category ads --data-type location  # 按类别/�
 
 csv/tsv 就是申报表那六栏。低置信候选空一行隔离在后面，重复一遍表头。确认完哪行是真的，整行剪上去。格子以 `= + - @` 开头的会加单引号掐掉，不然粘进 Excel 被当公式算，厂商名里塞个 `=2+2` 就能坑你。
 
-docx/html 是交材料那一档：商店和工信部经常要 Word 文档或者 PDF。docx 手写 zip+XML 不引依赖，Word/WPS/LibreOffice 都能开（LibreOffice 实测能开能转 PDF)，横向 A4、表头跨页重复；html 单文件内联样式，浏览器打开打印就是 PDF。口径跟 Markdown 版一模一样，低置信候选单独一节、表尾丑话一条不少，不会因为格式正式就把警告藏起来。`check --fix 申报.docx` 修好的表也能直接出 docx/html。
+docx/xlsx/html 是交材料那一档：商店和工信部经常要 Word 文档、Excel 表或者 PDF。docx/xlsx 都手写 zip+XML 不引依赖，Word/WPS/Excel/LibreOffice 都能开（LibreOffice 实测能开能转 PDF)，docx 横向 A4、表头跨页重复；xlsx 正式表、低置信候选、说明分三个 sheet，表头冻结带筛选，格子类型写死成文本，厂商名以 `=` 开头也不会被 Excel 当公式算；html 单文件内联样式，浏览器打开打印就是 PDF。口径跟 Markdown 版一模一样，低置信候选单独一节、表尾丑话一条不少，不会因为格式正式就把警告藏起来。`check --fix 申报.xlsx` 修好的表也能直接出这三种。
 
 CI 里还有个烦人的事。已知 SDK 天天让 `--fail-on` 红，红久了就没人看了。放行它：
 
@@ -503,12 +504,13 @@ cn-sdk-atlas diff old.hap new.hap         # SDK 和 ohos.permission.* 权限增�
 
 ```bash
 cn-sdk-atlas check app.apk declared.csv        # 漏报直接 exit 1，CI 发版前跑
+cn-sdk-atlas check app.apk 商店模板.xlsx       # Excel/Word 表格直接对，不用另存
 cn-sdk-atlas check app.ipa declared.tsv        # 输入跟 scan 一套，清单/目录都行
 cn-sdk-atlas check app.apk declared.md --allow wechat   # 已知的放行，照样列出来
 cn-sdk-atlas check app.apk declared.txt --format json   # 给程序吃
 ```
 
-申报文件认四种长相：自己导出的申报表 csv/tsv、申报表 markdown、scan 的 json 输出、一行一个 SDK 名字/id 的纯文本。名字对法宽松，数据集 id、中文名、英文名都认，「极光推送 (JPush)」和「极光推送」是一回事。对账结果三堆：检出了但没申报的（这堆交上去大概率被打回来，exit 1 就是它触发的）、已申报且检出的、申报了但没检出的（可能早就删了，也可能名字写错了对不上数据集，单独列出来自己确认）。low 候选不算未申报，单独提醒一句。`--allow` 放行的照样列、只是不触发 exit 1，跟 scan 一个口径；只想看报告不想红就 `--no-fail`。
+申报文件认这些长相：自己导出的申报表 csv/tsv、申报表 markdown、商店给的 Excel 模板 `.xlsx`、Word 里改完的 `.docx`、scan 的 json 输出、一行一个 SDK 名字/id 的纯文本。xlsx/docx 直接读表格不用先另存 csv，说明 sheet、标题行、超链接里藏的真链接都认；老 `.xls` 读不了，另存成 xlsx。自己导出表里的低置信区整区不算已申报，确认完哪行是真的、整行剪到正式区才算——以前候选行会被读成申报行，拿自己的表对账永远不红，这个坑堵上了。名字对法宽松，数据集 id、中文名、英文名都认，「极光推送 (JPush)」和「极光推送」是一回事。对账结果三堆：检出了但没申报的（这堆交上去大概率被打回来，exit 1 就是它触发的）、已申报且检出的、申报了但没检出的（可能早就删了，也可能名字写错了对不上数据集，单独列出来自己确认）。low 候选不算未申报，单独提醒一句。`--allow` 放行的照样列、只是不触发 exit 1，跟 scan 一个口径；只想看报告不想红就 `--no-fail`。
 
 不光对名字。申报表带了提供方/使用目的/收集个人信息类型/隐私政策链接这几栏的（自己导出的 csv/tsv/markdown、scan 的 json 都有），逐栏也对：栏空着、链接还是「待补充」占位符、链接不是 https，这种交上去必被打回来的算 error，同样 exit 1。厂商跟数据集对不上（填品牌简称算对）、数据类型少报多报、链接跟数据集登记的不一样、填的只是厂商门户页、同一行重复申报，这些只提醒不红 CI——数据集是照公开文档攒的、没逐个实测，链接可能更新了、可选功能可能真没开，你填的可能才是对的，看一眼再决定。纯文本清单没有栏，就只对名字。
 
