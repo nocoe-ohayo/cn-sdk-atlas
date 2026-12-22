@@ -741,6 +741,9 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                             find_pbxproj_files, pbxproj_kind,
                             scan_pbxproj_detailed)
     from .xcodeproj import _sniff_kind as _pbxproj_sniff
+    from .bazel import (MAX_BAZEL_FILES_IN_DIR, bazel_kind,
+                        find_bazel_files, scan_bazel_detailed)
+    from .bazel import _sniff_kind as _bazel_sniff
     p = Path(path)
     if p.is_dir() and p.name.endswith(".xcodeproj") \
             and (p / "project.pbxproj").is_file():
@@ -766,6 +769,7 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         mapping_files = find_mapping_files(p)
         manifest_files = find_manifest_files(p)
         pbxproj_files = find_pbxproj_files(p)
+        bazel_files = find_bazel_files(p)
         if unity_files:
             # Unity 工程：Library/Temp 是生成缓存，里面的
             # PackageCache 副本/aar 跟 manifest 重复报；
@@ -790,12 +794,14 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                               if not _in_unity_cache(f)]
             pbxproj_files = [f for f in pbxproj_files
                              if not _in_unity_cache(f)]
+            bazel_files = [f for f in bazel_files
+                           if not _in_unity_cache(f)]
         if not ios_files and not dep_files and not cross_files \
                 and not oh_manifests and not har_files \
                 and not unity_files \
                 and not archives and not ios_bundles \
                 and not mapping_files and not manifest_files \
-                and not pbxproj_files:
+                and not pbxproj_files and not bazel_files:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
@@ -807,7 +813,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 "local .aar/.jar/.xcframework/.framework/.har / "
                 "R8 mapping.txt/seeds.txt / "
                 "src/**/AndroidManifest.xml / "
-                "*.xcodeproj/project.pbxproj)")
+                "*.xcodeproj/project.pbxproj / "
+                "maven_install.json/MODULE.bazel/WORKSPACE)")
         result = None
         if ios_files or dep_files or cross_files or oh_manifests \
                 or unity_files:
@@ -913,7 +920,9 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
              for f in manifest_files[:MAX_MANIFESTS_IN_DIR]] + \
             [(f, scan_pbxproj_detailed, "pbxproj",
               f"{f.parent.name}/{f.name}")
-             for f in pbxproj_files[:MAX_PBXPROJ_IN_DIR]]
+             for f in pbxproj_files[:MAX_PBXPROJ_IN_DIR]] + \
+            [(f, scan_bazel_detailed, "bazel", f.name)
+             for f in bazel_files[:MAX_BAZEL_FILES_IN_DIR]]
         warns = []
         if mapping_files:
             # build 产物可能是上次构建剩下的，跟当前代码/
@@ -929,6 +938,11 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 f"mapping/seeds，只扫前 "
                 f"{MAX_MAPPING_FILES_IN_DIR} 份，"
                 "结果可能不完整。")
+        if len(bazel_files) > MAX_BAZEL_FILES_IN_DIR:
+            warns.append(
+                f"目录里找到 {len(bazel_files)} 份 Bazel "
+                f"依赖文件，只扫前 {MAX_BAZEL_FILES_IN_DIR} "
+                "份，结果可能不完整。")
         if len(pbxproj_files) > MAX_PBXPROJ_IN_DIR:
             warns.append(
                 f"目录里找到 {len(pbxproj_files)} 份 "
@@ -985,6 +999,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_manifest_detailed(p, sdks)
     if pbxproj_kind(p):
         return scan_pbxproj_detailed(p, sdks)
+    if bazel_kind(p):
+        return scan_bazel_detailed(p, sdks)
     if mapping_kind(p):
         # usage.txt 也在这条：scan_mapping_detailed
         # 会明确拒绝它，别让它掉进 apk 扫描报个怪错
@@ -1016,4 +1032,6 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_manifest_detailed(p, sdks)
     if _pbxproj_sniff(p):
         return scan_pbxproj_detailed(p, sdks)
+    if _bazel_sniff(p):
+        return scan_bazel_detailed(p, sdks)
     return scan_apk_detailed(p, sdks, collect_domains=collect_domains)

@@ -422,8 +422,11 @@ def merge_results(base: ScanResult, extra: ScanResult) -> ScanResult:
     信息），不装作有。"""
     by_id = {m.sdk["id"]: m for m in base.matches}
     warnings = _Warnings()
-    warnings.extend(base.warnings)
-    warnings.extend(extra.warnings)
+    # 同一句警告两份来源都报（比如 Bazel 依赖池那句）
+    # 只留一份，刷屏没意义
+    for w in list(base.warnings) + list(extra.warnings):
+        if w not in warnings:
+            warnings.append(w)
     for m in extra.matches:
         existing = by_id.get(m.sdk["id"])
         if existing is None:

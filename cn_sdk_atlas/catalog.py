@@ -122,7 +122,7 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
             + "（Podfile/Package.swift/Cartfile/project.pbxproj 声明版同名认）"
             if aliases["ios"]
             else "没登记 pod/SPM 别名，清单和 framework 都认不出",
-        "gradle/maven": "、".join(
+        "gradle/maven/bazel": "、".join(
             n for n, _ in aliases["gradle"])
             or "没登记精确坐标；groupId 正好是包名前缀"
                "（或在它底下）时靠前缀规则认",

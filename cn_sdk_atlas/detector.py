@@ -199,7 +199,7 @@ class Match:
         if kinds & {"pod", "spm", "carthage", "gradle", "maven",
                     "pub", "npm", "ohpm", "upm", "edm4u",
                     "edm4u-pod", "podfile", "package-swift",
-                    "cartfile", "pbxproj-spm"}:
+                    "cartfile", "pbxproj-spm", "bazel"}:
             # podfile/package-swift/cartfile 是声明版：
             # 直接依赖写在那儿，跟 build.gradle/pubspec.yaml
             # 声明一个硬度；版本是约束不是确切值，证据里
@@ -232,7 +232,8 @@ class Match:
                         "dylib-shared", "framework-name",
                         "static-lib-name", "dylib-name",
                         "pbxproj-spm-shared",
-                        "pbxproj-spm-test"}) >= 2:
+                        "pbxproj-spm-test",
+                        "bazel-shared"}) >= 2:
             return "high"
         return "medium"
 
@@ -267,6 +268,8 @@ class Match:
                 return "high（Xcode 工程 SPM 声明命中，版本为约束）"
             if kinds & {"gradle", "maven"}:
                 return "high（Gradle/Maven 依赖清单命中）"
+            if "bazel" in kinds:
+                return "high（Bazel Maven 依赖清单命中）"
             if kinds & {"pub", "npm"}:
                 return "high（Flutter/RN 依赖清单命中）"
             if "ohpm" in kinds:
@@ -302,7 +305,8 @@ class Match:
             return "medium（仅 test target 里声明，不进上架包，申报前请剔除）"
         if kinds == {"podfile-test"}:
             return "medium（仅 test target 里声明，不进上架包，申报前请剔除）"
-        if kinds & {"gradle-shared", "maven-shared"}:
+        if kinds & {"gradle-shared", "maven-shared",
+                    "bazel-shared"}:
             return "medium（仅共用基础库命中，请人工确认接的是哪个）"
         if kinds & {"gradle-test", "maven-test"}:
             return "medium（仅 test/debug 配置里声明，不进上架包，申报前请剔除）"
@@ -2015,7 +2019,8 @@ _LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage",
                    "npm", "npm-dev",
                    "ohpm", "ohpm-name", "ohpm-dev",
                    "pbxproj-spm", "pbxproj-spm-shared",
-                   "pbxproj-spm-test"}
+                   "pbxproj-spm-test", "bazel",
+                   "bazel-shared"}
 
 
 def _is_lockfile_scan(matches, source_kind: str | None) -> bool:

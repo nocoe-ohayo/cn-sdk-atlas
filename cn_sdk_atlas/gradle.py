@@ -233,13 +233,13 @@ class _DepCollector:
                 f"{self.dynamic} 个 SDK 依赖用了动态版本"
                 "（+ / latest / 区间 / 变量），清单里没有确切"
                 "版本号，version 字段留空；要确切版本扫 "
-                "gradle.lockfile。")
+                "锁文件/钉版文件。")
         if self.unresolved:
             self.warnings.append(
                 f"{self.unresolved} 处依赖引用没解析出来"
-                "（version catalog 的 libs.* 引用、没找到的变量），"
-                "结果可能不完整；扫整个工程目录能把 "
-                "libs.versions.toml 一起带上。")
+                "（version catalog 的 libs.* 引用、没找到的变量、"
+                "拼的列表），结果可能不完整；扫整个工程目录"
+                "能把相关清单一起带上。")
 
     def result(self) -> ScanResult:
         self.flush_warnings()

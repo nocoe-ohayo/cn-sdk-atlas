@@ -61,12 +61,14 @@ from .srcmanifest import (find_manifest_files, manifest_kind,
                           scan_manifest, scan_manifest_detailed)
 from .xcodeproj import (find_pbxproj_files, pbxproj_kind,
                         scan_pbxproj, scan_pbxproj_detailed)
+from .bazel import (bazel_kind, find_bazel_files, scan_bazel,
+                    scan_bazel_detailed)
 from .sarif import to_sarif
 from .snapshot import (is_snapshot_path, load_snapshot,
                        looks_like_snapshot)
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.28.0"
+__version__ = "0.29.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -116,4 +118,6 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "find_manifest_files", "manifest_kind",
            "scan_pbxproj", "scan_pbxproj_detailed",
            "find_pbxproj_files", "pbxproj_kind",
+           "scan_bazel", "scan_bazel_detailed",
+           "find_bazel_files", "bazel_kind",
            "__version__"]

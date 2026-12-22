@@ -31,6 +31,7 @@ cn-sdk-atlas scan your-app.aab   # aab 直接扫，不用先转 universal apk
 cn-sdk-atlas scan Podfile.lock   # iOS 依赖清单，Package.resolved/Cartfile.resolved 也行，Podfile/Package.swift/Cartfile 声明版也行
 cn-sdk-atlas scan MyApp.xcodeproj/  # Xcode 工程，SPM 引用和手动拖的 framework 引用
 cn-sdk-atlas scan gradle.lockfile  # Android 依赖，build.gradle/libs.versions.toml/pom.xml 也行
+cn-sdk-atlas scan maven_install.json  # Bazel 钉版，MODULE.bazel/WORKSPACE 声明版也行
 cn-sdk-atlas scan app/src/main/AndroidManifest.xml  # 源码 manifest，组件/meta-key/权限
 cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内容认
 cn-sdk-atlas scan app.ipa        # iOS 包，embedded framework 逐个认
@@ -269,6 +270,22 @@ cn-sdk-atlas diff old/AndroidManifest.xml new/AndroidManifest.xml  # 权限增�
 丑话一句：这是源码 manifest，不是构建合并完的那份。依赖库 aar 带进来的组件和权限不在里面，没扫到不等于没接，申报前跟依赖清单一起看。扫目录时 `build/` 里的合并产物和 androidTest 的 manifest 会跳过，flavor 的几份并起来看，某个 flavor 删掉的组件在 main 里还留着就会照样报，出货的是哪份自己对。
 
 当库用是 `scan_manifest("AndroidManifest.xml", load_dataset())`。
+
+## Bazel 工程：maven_install 那套
+
+用 Bazel 构建的工程依赖不在 Gradle 里，在 `MODULE.bazel`/`WORKSPACE` 的 `maven_install` 声明里，解析完的钉版结果在 `maven_install.json`。三份都认，坐标口径跟 Gradle 一样（精确坐标表 + groupId 是包名前缀那条）：
+
+```bash
+cn-sdk-atlas scan maven_install.json   # 钉版结果，确切版本，最硬
+cn-sdk-atlas scan MODULE.bazel         # WORKSPACE.bazel/WORKSPACE 也行
+cn-sdk-atlas scan my-app/              # 目录里跟其它清单合并
+```
+
+证据长这样：`bazel:cn.jiguang.sdk:jpush@5.2.0`。`maven.artifact(group=..., artifact=..., version=...)` 写法也认。`excluded_artifacts` 里明确排除的不算，注释掉的不算，artifacts 列表里拼变量拼别的列表的静态解析不出来，会警告计数。
+
+丑话一句：`maven_install` 是整个仓库共用的依赖池，testonly 目标、别的平台用的都在里面，钉版文件里还有传递依赖，分不清哪个进了上架包，申报前自己对。BUILD 文件里 `@maven//:cn_jiguang_sdk_jpush` 这种 label 不认，下划线拼的坐标拆不回去，猜错就是误报；`http_archive` 直接拉的 aar 也不认。
+
+当库用是 `scan_bazel("maven_install.json", load_dataset())`。
 
 
 ## 本地 aar/jar：打开本体扫
