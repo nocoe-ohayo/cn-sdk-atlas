@@ -34,10 +34,14 @@ from .harmony import (
     find_harmony_files, harmony_file_kind, scan_harmony,
     scan_harmony_detailed,
 )
+from .declared import (
+    CheckResult, check_declared, check_to_json,
+    check_to_markdown, parse_declared, read_declared,
+)
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -52,6 +56,8 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_cross_file", "scan_cross_file_detailed",
            "find_cross_files", "cross_file_kind",
            "scan_harmony", "scan_harmony_detailed",
+           "CheckResult", "check_declared", "parse_declared",
+           "read_declared", "check_to_markdown", "check_to_json",
            "find_harmony_files", "harmony_file_kind",
            "diff_apks", "diff_to_markdown",
            "diff_to_json", "to_markdown", "to_json",

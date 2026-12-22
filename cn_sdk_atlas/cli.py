@@ -17,6 +17,7 @@
     python -m cn_sdk_atlas scan app.apk --fail-on medium   # CI 门禁
     python -m cn_sdk_atlas scan app.apk --fail-on high --allow jpush  # 已知的放行
     python -m cn_sdk_atlas diff old.apk new.apk   # 新版多了什么 SDK/权限/域名
+    python -m cn_sdk_atlas check app.apk declared.csv  # 申报表对账，漏报 exit 1
     python -m cn_sdk_atlas sbom app.apk          # 导出 CycloneDX SBOM
     python -m cn_sdk_atlas sbom app.apk --format spdx -o sbom.json
     python -m cn_sdk_atlas list          # 看看数据集里都有啥
@@ -43,6 +44,8 @@ from .gradle import find_dep_files
 from .crossplat import find_cross_files
 from .harmony import find_harmony_files
 from .ios import find_lockfiles, scan_any_detailed
+from .declared import (check_declared, check_to_json,
+                       check_to_markdown, read_declared)
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
@@ -166,6 +169,26 @@ def main(argv: list[str] | None = None) -> int:
     p_sbom.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
 
+    p_check = sub.add_parser(
+        "check", help="compare detected SDKs against your "
+                      "declared list (申报对账：漏报 exit 1)")
+    p_check.add_argument("apk", help="path to scan (same inputs "
+                                     "as scan)")
+    p_check.add_argument("declared", help="declared SDK list: "
+                                          "declaration csv/tsv/"
+                                          "markdown, scan json, "
+                                          "or one name/id per line")
+    p_check.add_argument("--format", choices=["markdown", "json"],
+                         default="markdown")
+    p_check.add_argument("-o", "--output",
+                         help="write result to file instead of stdout")
+    p_check.add_argument("--no-fail", action="store_true",
+                         help="report only, exit 0 even if "
+                              "undeclared SDKs are found")
+    p_check.add_argument("--data", default=argparse.SUPPRESS,
+                         help="path to sdks.json (default: bundled dataset)")
+    _add_allow_args(p_check)
+
     p_list = sub.add_parser("list", help="list all SDKs in the dataset")
     p_list.add_argument("--data", default=argparse.SUPPRESS,
                         help="path to sdks.json (default: bundled dataset)")
@@ -186,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "diff":
         return _diff(args, sdks)
+    if args.cmd == "check":
+        return _check(args, sdks)
     if args.cmd == "sbom":
         return _sbom(args, sdks)
 
@@ -329,6 +354,51 @@ def _diff_gated(diff, allowed: set[str]) -> bool:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def _check(args, sdks) -> int:
+    allowed = _parse_allow(args, sdks)
+    if allowed is None:
+        return 2
+    apk, declared_path = Path(args.apk), Path(args.declared)
+    for f in (apk, declared_path):
+        if not f.exists():
+            print(f"error: {_esc(str(f))} not found", file=sys.stderr)
+            return 2
+    inputs = _input_files(apk) + [declared_path] \
+        + ([Path(args.allow_file)] if args.allow_file else [])
+    if args.output and _would_overwrite(args.output, inputs,
+                                        args.data):
+        print(f"error: refusing to overwrite input file "
+              f"{_esc(args.output)}", file=sys.stderr)
+        return 2
+    try:
+        declared = read_declared(declared_path)
+        result = scan_any_detailed(apk, sdks)
+    except Exception as e:
+        print(f"error: failed to check: {_esc(str(e))}",
+              file=sys.stderr)
+        return 2
+    check = check_declared(result.matches, declared, sdks)
+    check.warnings = list(result.warnings)
+    out = check_to_json(check, allowed) if args.format == "json" \
+        else check_to_markdown(check, apk.name, allowed)
+    if args.output:
+        try:
+            Path(args.output).write_text(out, encoding="utf-8")
+        except OSError as e:
+            print(f"error: failed to write {_esc(args.output)}: "
+                  f"{_esc(str(e))}", file=sys.stderr)
+            return 2
+        print(f"wrote {_esc(args.output)} "
+              f"({len(check.undeclared)} undeclared SDKs)")
+    else:
+        sys.stdout.write(out if out.endswith("\n") else out + "\n")
+    gated = [m for m in check.undeclared
+             if m.sdk["id"] not in allowed]
+    if gated and not args.no_fail:
+        return 1
+    return 0
 
 
 def _sbom(args, sdks) -> int:

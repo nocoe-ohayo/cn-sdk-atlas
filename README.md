@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。申报表填完还能拿 `check` 跟扫出来的对一遍账。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -306,6 +306,19 @@ cn-sdk-atlas diff old.hap new.hap         # SDK 和 ohos.permission.* 权限增�
 
 本体这边认两样：`libs/<abi>/*.so` 文件名对数据集的 so 指纹（验 ELF 头，假 .so 不算），和 `ets/modules.abc` 字符串里出现的包名前缀（`cn.jpush` 这种）。abc 里只有字符串、没有类定义表可查，单独命中只给 medium，跟 .so 凑双证据才 high。纯 ArkTS 实现、字符串被混淆的 SDK 会漏报，没报出来不等于没接。`module.json` 里的 `requestPermissions` 会读出来，diff 两个 hap 能比权限增减，偷偷多申请个定位权限当场现形。
 
+## 申报对账：check
+
+被打回来最常见的原因就是申报表跟包里实际有的对不上。新版偷偷多了一个广告 SDK、表忘了跟着改，或者表里还留着早就删掉的。`check` 就是拿扫出来的结果跟你要交的那张表对一遍：
+
+```bash
+cn-sdk-atlas check app.apk declared.csv        # 漏报直接 exit 1，CI 发版前跑
+cn-sdk-atlas check app.ipa declared.tsv        # 输入跟 scan 一套，清单/目录都行
+cn-sdk-atlas check app.apk declared.md --allow wechat   # 已知的放行，照样列出来
+cn-sdk-atlas check app.apk declared.txt --format json   # 给程序吃
+```
+
+申报文件认四种长相：自己导出的申报表 csv/tsv、申报表 markdown、scan 的 json 输出、一行一个 SDK 名字/id 的纯文本。名字对法宽松，数据集 id、中文名、英文名都认，「极光推送 (JPush)」和「极光推送」是一回事。对账结果三堆：检出了但没申报的（这堆交上去大概率被打回来，exit 1 就是它触发的）、已申报且检出的、申报了但没检出的（可能早就删了，也可能名字写错了对不上数据集，单独列出来自己确认）。low 候选不算未申报，单独提醒一句。`--allow` 放行的照样列、只是不触发 exit 1，跟 scan 一个口径；只想看报告不想红就 `--no-fail`。
+
 ## 先把丑话说前面
 
 指纹是我从各家公开接入文档里一条条抠的。文档会过期，包名会改版。所以扫到 = 大概率在里面，不是证据。没扫到也不等于没接。
@@ -363,7 +376,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 322 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 327 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 
