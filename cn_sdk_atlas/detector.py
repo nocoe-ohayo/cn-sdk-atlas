@@ -184,7 +184,8 @@ class Match:
         # 统计还是推送，单独出现只给 medium；gradle-test 是
         # 只在 test/debug 配置里声明的依赖，不进上架包，也
         # 只给 medium，申报前自己剔。
-        if kinds & {"pod", "spm", "carthage", "gradle", "maven"}:
+        if kinds & {"pod", "spm", "carthage", "gradle", "maven",
+                    "pub", "npm"}:
             return "high"
         # iOS 本体：embedded framework 里真有 Mach-O 二进制、
         # 或 bundle id 就是厂商命名空间，跟包名命中一个硬度。
@@ -203,6 +204,7 @@ class Match:
         if len(kinds - {"meta-shared", "pod-shared",
                         "gradle-shared", "maven-shared",
                         "gradle-test", "maven-test",
+                        "pub-shared", "pub-dev", "npm-dev",
                         "framework-shared", "static-lib-shared",
                         "dylib-shared", "framework-name",
                         "static-lib-name", "dylib-name"}) >= 2:
@@ -229,6 +231,8 @@ class Match:
                 return "high（iOS 依赖清单命中）"
             if kinds & {"gradle", "maven"}:
                 return "high（Gradle/Maven 依赖清单命中）"
+            if kinds & {"pub", "npm"}:
+                return "high（Flutter/RN 依赖清单命中）"
             if kinds & {"framework", "bundle-id", "static-lib",
                         "dylib"}:
                 return "high（iOS embedded framework 命中）"
@@ -249,6 +253,10 @@ class Match:
             return "medium（仅共用基础库命中，请人工确认接的是哪个）"
         if kinds & {"gradle-test", "maven-test"}:
             return "medium（仅 test/debug 配置里声明，不进上架包，申报前请剔除）"
+        if kinds == {"pub-shared"}:
+            return "medium（仅友盟 common 件命中，请人工确认接的是哪个）"
+        if kinds & {"pub-dev", "npm-dev"}:
+            return "medium（仅 dev 依赖里声明，不进上架包，申报前请剔除）"
         if kinds & {"framework-shared", "static-lib-shared",
                     "dylib-shared"}:
             return "medium（仅 iOS 共用基础库命中，请人工确认接的是哪个）"
@@ -1929,7 +1937,9 @@ def _unknown_section(candidates: list[dict]) -> list[str]:
 
 _LOCKFILE_KINDS = {"pod", "pod-shared", "spm", "carthage",
                    "gradle", "gradle-shared", "gradle-test",
-                   "maven", "maven-shared", "maven-test"}
+                   "maven", "maven-shared", "maven-test",
+                   "pub", "pub-shared", "pub-dev",
+                   "npm", "npm-dev"}
 
 
 def _is_lockfile_scan(matches, source_kind: str | None) -> bool:

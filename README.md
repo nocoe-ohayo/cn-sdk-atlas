@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -33,6 +33,7 @@ cn-sdk-atlas scan gradle.lockfile  # Android 依赖，build.gradle/libs.versions
 cn-sdk-atlas scan app/libs/jpush.aar  # 本地 aar/jar 本体，改过名靠内容认
 cn-sdk-atlas scan app.ipa        # iOS 包，embedded framework 逐个认
 cn-sdk-atlas scan Vendor/Bugly.xcframework  # 手动拖的库本体也行
+cn-sdk-atlas scan pubspec.lock   # Flutter 依赖，package.json/yarn.lock/pnpm-lock.yaml 也行
 cn-sdk-atlas scan my-app/        # 丢目录，清单和本地库合并扫，跨端工程一次扫完
 cn-sdk-atlas --version
 ```
@@ -235,6 +236,23 @@ Detected 3 SDK(s). / 共检测到 3 个 SDK。
 
 当库用是 `scan_archive("libs/jpush.aar", load_dataset())`。
 
+## 跨端工程：Flutter / React Native 扫依赖清单
+
+现在一半 app 是 Flutter / RN 写的，SDK 是以 pub 包 / npm 包的形式接进来的。以前丢个 Flutter 工程目录进来，只能扫到 `android/`、`ios/` 子目录里那两份原生清单，`pubspec.yaml` 里明明写着 `jpush_flutter` 反而看不见。现在这几份都认：
+
+```bash
+cn-sdk-atlas scan pubspec.lock        # Flutter，解析完的确切版本
+cn-sdk-atlas scan pubspec.yaml        # 声明也行，^ 约束照实写
+cn-sdk-atlas scan package.json        # RN / uni-app，package-lock.json 也行
+cn-sdk-atlas scan yarn.lock           # v1 和 berry 都认，pnpm-lock.yaml 也行
+cn-sdk-atlas scan my-flutter-app/     # 目录：pubspec 跟 android/ 的 gradle、ios/ 的 Podfile 一起合并扫
+cn-sdk-atlas diff old/pubspec.lock new/pubspec.lock   # 版本升了也报
+```
+
+证据长这样：`pub:jpush_flutter@3.3.5 (direct)`、`npm:jpush-react-native@2.8.3`。别名表手攒的（`fluwx` 是微信、`tobias` 是支付宝、`amap_flutter_location` 是高德定位这种，照各家公开接入文档写的，在 `cn_sdk_atlas/crossplat.py` 里），没把握的包名宁可不写。申报表、SARIF、SBOM、`--allow`、CI 门禁全走同一套。
+
+丑话照旧。第一，`pubspec.yaml` / `package.json` 里写的是版本约束（`^4.0.0`），不是确切版本，证据里照实写约束、version 字段留空，要确切版本扫 lock 文件。第二，`dev_dependencies` 里声明的照样报，但只给 medium 并标 dev——它不进出货包，申报时剔掉。`yarn.lock` / `pnpm-lock.yaml` 里分不出 dev 和 main，那两份扫的全报，自己对。第三，本地 path 依赖、git 依赖清单里只有路径，认不出来；扫目录时 `node_modules/` 和 `example/` 跳过，示例工程里接的 SDK 不是你 app 接的。`umeng_common_sdk` 是友盟 common 件、本身带统计，单独出现只给 medium，跟 iOS 的 `UMCommon` 一个待遇。清单坏了直接报错 exit 2，不静默报空。
+
 ## iOS 本体：ipa 和手动拖的 xcframework
 
 锁文件那节的丑话第二句：手动拖进工程的 `.xcframework` 不在任何清单里。厂商官网下载 SDK、解压、拖进 Xcode，这条路 iOS 这边申报时最容易漏，跟 Android 的 `libs/` 一个性质。所以本体直接打开扫，打好的包也一样：
@@ -327,7 +345,7 @@ Exodus Privacy 有 tracker 数据库，但基本是西方的。友盟、个推�
 
 `vendor` 是核实过的公司全称，括号里品牌名。没核实到的就留品牌名，交表前自己确认主体。`purpose` / `data_types` 是我照各家公开文档一条条写的，是申报的起点，不是结论。比如 IM/RTC 里的聊天内容和音视频是用户内容、经 SDK 传输，没写成「收集」。你到底开了哪些可选功能（广告的位置/应用列表、接了哪几个 HMS Kit），按你自己的接入改。
 
-测试 299 个，`python3 -m unittest discover -s tests` 自己跑。
+测试 311 个，`python3 -m unittest discover -s tests` 自己跑。
 
 ## 缺了哪个，或者指纹错了
 

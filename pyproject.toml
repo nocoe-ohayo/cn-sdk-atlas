@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cn-sdk-atlas"
-version = "0.11.0"
-description = "which chinese sdks are inside an apk/aab/ipa, a lockfile or a local aar/jar/xcframework? fingerprint list + declaration table"
+version = "0.12.0"
+description = "which chinese sdks are inside an apk/aab/ipa, a lockfile (cocoapods/gradle/flutter/npm) or a local aar/jar/xcframework? fingerprint list + declaration table"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 # SPDX 表达式，setuptools>=77 才认；LICENSE 文件靠 license-files 一起进包
@@ -16,7 +16,8 @@ keywords = ["android", "apk", "aab", "sdk", "privacy", "fingerprint",
             "china", "chinese-sdk", "privacy-declaration", "tracker",
             "sarif", "sbom", "ios", "cocoapods", "spm", "carthage",
             "gradle", "maven", "aar", "jar", "ipa", "xcframework",
-            "framework"]
+            "framework", "flutter", "pubspec",
+            "react-native", "npm"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",

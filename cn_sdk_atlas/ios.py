@@ -409,6 +409,12 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
     from .ipa import (MAX_IOS_BUNDLES_IN_DIR, find_ios_binaries,
                       ios_binary_kind, scan_ios_binary_detailed)
     from .ipa import _sniff_kind as _iosbin_sniff
+    from .crossplat import (MAX_CROSS_FILES_IN_DIR, _CrossCollector,
+                            _PARSERS as _CROSS_PARSERS,
+                            _read_cross_file, cross_file_kind,
+                            find_cross_files,
+                            scan_cross_file_detailed)
+    from .crossplat import _sniff_kind as _cross_sniff
     p = Path(path)
     if p.is_dir() and (ios_binary_kind(p) in
                        ("xcframework", "framework", "app")
@@ -419,18 +425,20 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
     if p.is_dir():
         ios_files = find_lockfiles(p)
         dep_files = find_dep_files(p)
+        cross_files = find_cross_files(p)
         archives = find_archives(p)
         ios_bundles = find_ios_binaries(p)
-        if not ios_files and not dep_files and not archives \
-                and not ios_bundles:
+        if not ios_files and not dep_files and not cross_files \
+                and not archives and not ios_bundles:
             raise ValueError(
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
                 "Cartfile.resolved / gradle.lockfile / "
                 "build.gradle / libs.versions.toml / pom.xml / "
+                "pubspec.lock / package.json / yarn.lock / "
                 "local .aar/.jar/.xcframework/.framework)")
         result = None
-        if ios_files or dep_files:
+        if ios_files or dep_files or cross_files:
             col = _Collector(sdks)
             if len(ios_files) > MAX_LOCKFILES_IN_DIR:
                 col.warnings.append(
@@ -462,8 +470,27 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                             count_catalog_refs=not has_catalog)
                     else:
                         _DEP_PARSERS[f.name](text, dep_col, f.name)
-                result = dep_col.result()
-            else:
+                if cross_files:
+                    dep_col.flush_warnings()
+                else:
+                    result = dep_col.result()
+            if cross_files:
+                # 跨端清单跟原生清单共用一个 collector，
+                # Flutter 工程 android/ 里的 gradle 和根目录
+                # pubspec 扫出来是一个结果，不各报一份
+                cross_col = _CrossCollector(sdks)
+                cross_col.inner = col
+                if len(cross_files) > MAX_CROSS_FILES_IN_DIR:
+                    col.warnings.append(
+                        f"目录里找到 {len(cross_files)} 份跨端清单，"
+                        f"只扫前 {MAX_CROSS_FILES_IN_DIR} 份，"
+                        "结果可能不完整。")
+                    cross_files = cross_files[:MAX_CROSS_FILES_IN_DIR]
+                for f in cross_files:
+                    _CROSS_PARSERS[f.name](
+                        _read_cross_file(f), cross_col, f.name)
+                result = cross_col.result()
+            elif not dep_files:
                 result = col.result()
         # 本地本体（aar/jar + xcframework/framework）跟清单
         # 合并扫，口径一样：一个坏的不连累整目录、证据带
@@ -503,6 +530,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
         return scan_lockfile_detailed(p, sdks)
     if dep_file_kind(p) or _dep_sniff(p):
         return scan_dep_file_detailed(p, sdks)
+    if cross_file_kind(p) or _cross_sniff(p):
+        return scan_cross_file_detailed(p, sdks)
     if ios_binary_kind(p) or _iosbin_sniff(p):
         return scan_ios_binary_detailed(p, sdks)
     if archive_kind(p) or _archive_sniff(p):

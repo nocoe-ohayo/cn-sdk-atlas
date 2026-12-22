@@ -26,10 +26,14 @@ from .ipa import (
     find_ios_binaries, ios_binary_kind, scan_ios_binary,
     scan_ios_binary_detailed,
 )
+from .crossplat import (
+    cross_file_kind, find_cross_files, scan_cross_file,
+    scan_cross_file_detailed,
+)
 from .sarif import to_sarif
 from .sbom import to_cyclonedx, to_spdx
 
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "scan_apk", "scan_apk_detailed", "scan_aab",
            "scan_aab_detailed", "scan_lockfile",
@@ -41,6 +45,8 @@ __all__ = ["Match", "ScanResult", "DiffResult", "load_dataset",
            "find_archives", "archive_kind",
            "scan_ios_binary", "scan_ios_binary_detailed",
            "find_ios_binaries", "ios_binary_kind",
+           "scan_cross_file", "scan_cross_file_detailed",
+           "find_cross_files", "cross_file_kind",
            "diff_apks", "diff_to_markdown",
            "diff_to_json", "to_markdown", "to_json",
            "to_declaration", "to_declaration_csv",

@@ -3,7 +3,8 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
-0.11.0 新加的在主 README 里：iOS 本体扫描，`.ipa` 和手动
+0.12.0 新加的在主 README 里：跨端依赖清单扫描，Flutter 的 `pubspec.lock`/`pubspec.yaml`、RN 的 `package.json`/`package-lock.json`/`yarn.lock`/`pnpm-lock.yaml` 丢给 `scan` 就行，扫工程目录跟原生清单合并，dev 依赖只给 medium。
+0.11.0 的：iOS 本体扫描，`.ipa` 和手动
 拖的 `.xcframework`/`.framework` 打开认 embedded framework、
 验 Mach-O、读隐私清单追踪域名，diff 两个 ipa 还比用途串。
 0.10.0 的本地 `.aar`/`.jar` 本体扫描，
