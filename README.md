@@ -6,7 +6,7 @@ app 上架又被拒了。
 
 最烦的是我自己都不知道包里到底塞了什么。友盟？极光？穿山甲？以前接的、别人接的、某个 aar 偷偷带进来的，全靠翻文档猜。猜错就继续被拒，666。
 
-所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`libs.versions.toml`、`pom.xml` 都行，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。混合 app 和 H5 页扫 `index.html` 里的脚本地址，百度统计、CNZZ、神策、GrowingIO、微信 JS-SDK、高德 JS API、极验那批贴一段 script 的也能认。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。桌面工程扫 `.csproj`、`packages.lock.json`、`vcpkg.json`、`conanfile.txt`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面；还没打包的扫 `proguard-rules.pro`，厂商让贴的 keep 规则里包名写得明明白白。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
+所以写了这个。把 apk / aab 丢给它（xapk/apks 这种套娃也行，它会钻进内层 split 扫），它扫一遍，告诉你里面大概率有哪些国产 SDK，顺便直接生成那张要交的申报表。改一改就能交。别直接交，下面会说为什么。iOS 那边没有包可扫，就扫依赖清单，`Podfile.lock`、`Package.resolved`、`Cartfile.resolved` 都行，锁文件还没生成的 `Podfile`、`Package.swift`、`Cartfile` 声明版也行，Xcode 工程的 `project.pbxproj` 也行。Android 工程还没打包也能扫，`gradle.lockfile`、`build.gradle`、`settings.gradle`、`libs.versions.toml`、`pom.xml` 都行，神策/GrowingIO/华为/Mob 那种插件声明也认，源码 `AndroidManifest.xml` 也行。清单里只有文件名的本地 `.aar`/`.jar`（厂商官网下载丢进 `libs/` 那种）也能打开本体扫。iOS 打好的 `.ipa`、手动拖进工程的 `.xcframework`/`.framework` 一样能扫。Flutter / React Native 工程扫 `pubspec.lock`、`package.json` 那套。混合 app 和 H5 页扫 `index.html` 里的脚本地址，百度统计、CNZZ、神策、GrowingIO、微信 JS-SDK、高德 JS API、极验那批贴一段 script 的也能认。鸿蒙扫 `oh-package.json5` 和 `.hap` 本体。Unity 工程扫 `Packages/manifest.json` 和 EDM4U 的 `*Dependencies.xml`。桌面工程扫 `.csproj`、`packages.lock.json`、`vcpkg.json`、`conanfile.txt`。混淆过的 Android 包别硬扫 dex，扫同一次构建的 R8 `mapping.txt`，原始类名都在里面；还没打包的扫 `proguard-rules.pro`，厂商让贴的 keep 规则里包名写得明明白白。申报表填完还能拿 `check` 跟扫出来的对一遍账，名字对完还逐栏对字段，`--fix` 能直接把修好的表写出来，隐私政策正文也能拿来对。上 App Store / Google Play 的，`privacy` 能把检出结果翻成 Apple 隐私标签和 Data safety 的草稿。渠道包/flavor 一堆的，`matrix` 一次摆成表对。单包的权限清单也能一起出，敏感的标出来，还能给 CI 设门禁，扫完存成基线 json 之后 diff/check/privacy/matrix/sbom 都不用留旧包。都有专门一节。
 
 还有个更阴的场景：app 更新了，更新日志写「修复已知问题」，结果新版偷偷多了一个广告 SDK、多申请了个定位权限。把旧版和新版一起丢给它 `diff`，多了哪个 SDK、多了什么权限、多了哪个写死域名，一条条列出来。自己发版前对一遍也行，申报表忘了跟着改就是这么被拒的。
 
@@ -278,12 +278,13 @@ cn-sdk-atlas scan ios-app/   # 目录里 pbxproj 跟锁文件合并，确切版�
 
 ## Android 工程那边：扫 Gradle/Maven 依赖
 
-apk 是打完包才有。依赖声明在工程里躺着，CI 里打包前就能查，新塞了个 SDK 当场红，不用等包打出来再扫。四份文件都认：
+apk 是打完包才有。依赖声明在工程里躺着，CI 里打包前就能查，新塞了个 SDK 当场红，不用等包打出来再扫。这几份文件都认：
 
 ```bash
 cn-sdk-atlas scan gradle.lockfile        # 解析完的确切版本，最硬
 cn-sdk-atlas scan app/build.gradle       # build.gradle.kts 也行
-cn-sdk-atlas scan gradle/libs.versions.toml  # version catalog
+cn-sdk-atlas scan gradle/libs.versions.toml  # version catalog，[plugins] 段也扫
+cn-sdk-atlas scan settings.gradle        # settings.gradle.kts 也行，自定义 catalog 顺着扫
 cn-sdk-atlas scan pom.xml                # Maven 的也认
 cn-sdk-atlas scan my-app/                # 目录：模块的 build.gradle、catalog、iOS 清单合并扫
 cn-sdk-atlas scan gradle.lockfile --format declaration
@@ -293,7 +294,9 @@ cn-sdk-atlas diff old/gradle.lockfile new/gradle.lockfile  # 版本升了也报
 
 证据长这样：`gradle:cn.jiguang.sdk:jpush@5.2.0`，带版本，申报表/SARIF/SBOM/allow 全走同一套。坐标怎么认 SDK 两条路。一条是手攒的精确坐标表，50 个坐标、22 个 SDK，照各家公开接入文档写的（友盟 `com.umeng.umsdk:push`、穿山甲 `com.pangle.cn:ads-sdk-pro`、高德合包 `3dmap-location-search` 一个坐标报地图+定位两个，这种坐标和包名对不上的只能靠它，在 `cn_sdk_atlas/gradle.py` 里）。另一条是 groupId 本身就是 SDK 的包名前缀、或在它底下，`com.tencent.bugly:crashreport`、`com.huawei.hms:push` 这种，厂商自己的命名空间，不用另攒。没把握的坐标宁可不写，写错了别人工程里同名的无辜库就被报成国产 SDK。
 
-丑话照样说。第一，`build.gradle` 和 catalog、pom 是声明不是解析结果，版本可能被冲突解决、`resolutionStrategy` 改掉，证据里写的是声明的那个；要确切版本扫 `gradle.lockfile`，动态版本（`+`、`latest.release`、区间）它会明说没确切版本号，不编。第二，构建期用的不算集成：`buildscript` 的 classpath、kapt/ksp、compileOnly（不打包）、BOM、gradle 插件，全跳过，注释掉的依赖也不算。`testImplementation`/`debugImplementation` 里声明的照样报，但只给 medium 并标着 test/debug——它不进上架包，申报时剔掉，藏起来反而容易漏看。第三，本地 aar/jar（`implementation files('libs/xxx.aar')`、flatDir）清单里只有文件名，光扫清单认不出来——但本体能扫，下一节。扫整个工程目录时 `libs/` 里的 aar/jar 会自动跟清单合并。iOS 手动拖的 xcframework 本体能扫，下一节之后那节。还有共用基础库：`JCore`、个推 `gtc`、友盟 `asms`/`utdid` 分不清接的是哪个，不映射；友盟 `common` 本身带统计，单独出现只报 medium 候选，跟 iOS 的 `UMCommon` 一个待遇。mediation adapter（`mediation-gdt-adapter` 那种）只是适配层，没配对应 SDK 不算装了，不报。`libs.xxx` 这种 catalog 引用单扫一个 `build.gradle` 解析不出来，它会警告；扫整个工程目录，catalog 会一起带上。清单坏了直接报错 exit 2，不静默给你空结果。
+还有几家插件就是接入的一半。神策、GrowingIO 的无埋点插件，华为的 AGConnect，Mob 的 MobSDK，`plugins {}` 里 `id 'com.sensorsdata.analytics.android'`、老写法 `apply plugin: 'com.mob.sdk'`、catalog 的 `[plugins]` 段，三处声明都认，证据长这样：`gradle-plugin:com.huawei.agconnect@1.9.1.301`。Mob 的依赖干脆是插件按 `MobSDK {}` 里的配置块塞进去的，清单里根本没有坐标，以前扫工程它整个隐身。现在配置块写了 `ShareSDK {}` 就报 ShareSDK、写了 `SecVerify {}` 就报秒验，两个都没写就两个都只给 low 候选，不替人猜。插件单独出现只给 medium——它在构建期跑，`apply false` 还只是给子模块备着，证据里的版本是插件的不是 SDK 的，version 字段不填。`settings.gradle` 里 `dependencyResolutionManagement` 声明的自定义 version catalog（不叫 `libs.versions.toml` 的那种）顺着 `from(files(...))` 一起扫，文件没找到会警告，不静默漏。
+
+丑话照样说。第一，`build.gradle` 和 catalog、pom 是声明不是解析结果，版本可能被冲突解决、`resolutionStrategy` 改掉，证据里写的是声明的那个；要确切版本扫 `gradle.lockfile`，动态版本（`+`、`latest.release`、区间）它会明说没确切版本号，不编。第二，构建期用的不算集成：`buildscript` 的 classpath、kapt/ksp、compileOnly（不打包）、BOM，全跳过，注释掉的依赖和插件声明也不算。插件声明是唯一的例外，上面说了，只给 medium。`testImplementation`/`debugImplementation` 里声明的照样报，但只给 medium 并标着 test/debug——它不进上架包，申报时剔掉，藏起来反而容易漏看。第三，本地 aar/jar（`implementation files('libs/xxx.aar')`、flatDir）清单里只有文件名，光扫清单认不出来——但本体能扫，下一节。扫整个工程目录时 `libs/` 里的 aar/jar 会自动跟清单合并。iOS 手动拖的 xcframework 本体能扫，下一节之后那节。还有共用基础库：`JCore`、个推 `gtc`、友盟 `asms`/`utdid` 分不清接的是哪个，不映射；友盟 `common` 本身带统计，单独出现只报 medium 候选，跟 iOS 的 `UMCommon` 一个待遇。mediation adapter（`mediation-gdt-adapter` 那种）只是适配层，没配对应 SDK 不算装了，不报。`libs.xxx` 这种 catalog 引用单扫一个 `build.gradle` 解析不出来，它会警告；扫整个工程目录，catalog 会一起带上。清单坏了直接报错 exit 2，不静默给你空结果。
 
 当库用是 `scan_dep_file("gradle.lockfile", load_dataset())`。
 

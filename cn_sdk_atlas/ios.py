@@ -692,7 +692,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                       collect_domains: bool = False) -> ScanResult:
     """scan 的统一入口：目录就合并扫里面的依赖清单（iOS 的
     Podfile.lock 那套 + Android 的 gradle.lockfile /
-    build.gradle / libs.versions.toml / pom.xml）再加上
+    build.gradle / settings.gradle / libs.versions.toml /
+    pom.xml）再加上
     本地本体（Android 的 .aar/.jar、iOS 手动拖的
     .xcframework/.framework，清单里只有文件名/根本不在
     清单里，打开看才知道），跨端工程一次扫完；
@@ -831,7 +832,8 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                 f"{p}: no dependency files found in directory "
                 "(Podfile.lock / Package.resolved / "
                 "Cartfile.resolved / gradle.lockfile / "
-                "build.gradle / libs.versions.toml / pom.xml / "
+                "build.gradle / settings.gradle / "
+                "libs.versions.toml / pom.xml / "
                 "pubspec.lock / package.json / yarn.lock / "
                 "oh-package.json5 / Unity Packages/"
                 "manifest.json / EDM4U *Dependencies.xml / "
@@ -865,9 +867,26 @@ def scan_any_detailed(path: str | Path, sdks: list[dict],
                     dep_files = dep_files[:MAX_DEP_FILES_IN_DIR]
                 has_catalog = any(f.name == "libs.versions.toml"
                                   for f in dep_files)
+                if not has_catalog:
+                    # settings 里声明了自定义 catalog 也算带上
+                    # 了，libs.* 引用不再报未解析
+                    for f in dep_files:
+                        if f.name.startswith("settings.gradle"):
+                            try:
+                                if "versionCatalogs" in \
+                                        _read_dep_file(f):
+                                    has_catalog = True
+                            except (OSError, ValueError):
+                                pass
                 for f in dep_files:
                     text = _read_dep_file(f)
-                    if f.name in ("build.gradle", "build.gradle.kts"):
+                    if f.name.startswith("settings.gradle"):
+                        # 自定义 catalog 路径以 settings 所在
+                        # 目录为准
+                        _DEP_PARSERS[f.name](text, dep_col,
+                                             f.name, f.parent)
+                    elif f.name in ("build.gradle",
+                                    "build.gradle.kts"):
                         # 变量可能在工程根的 gradle.properties 里，
                         # 也可能在模块自己的，先根后模块
                         variables = _gradle_properties(p)

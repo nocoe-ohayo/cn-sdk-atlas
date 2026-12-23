@@ -3,6 +3,7 @@
 简体中文就是主 README，在 [README.md](README.md)。这个仓库
 本来就是中文写的，所以不复制一份，免得两边改着改着对不上。
 
+0.36.0 新加的在主 README 里：Gradle 插件声明能扫了，build.gradle/settings.gradle 的 plugins {}、apply plugin、libs.versions.toml 的 [plugins] 段认神策/GrowingIO 无埋点插件、华为 AGConnect、MobSDK，单独出现只给 medium（插件在构建期跑、版本是插件的不是 SDK 的），Mob 看 MobSDK {} 配置块分 ShareSDK/秒验、都没写两个都只给 low 候选，classpath 坐标和注释掉的照旧不算；settings.gradle 能直接扫，里面声明的自定义 version catalog 顺着 from(files(...)) 一起扫、没找到警告，扫目录合并。
 0.35.0 新加的在主 README 里：H5/网页 SDK 能扫了，index.html 和入口 js/ts 里的脚本地址认百度统计（数据集新增一条，跟百度移动统计分开）、友盟 CNZZ、神策、GrowingIO、微信 JS-SDK、高德 JS API、极验，证据只留 host+path、query 里的站点 id/key/token 不进报告，注释掉的不算、本地脚本文件名和神策接收地址单独只给 medium，扫目录跟原生清单合并、docs/examples 跳过；数据集 64 条。
 0.34.0 新加的在主 README 里：ProGuard/R8 keep 规则能扫了，`proguard-rules.pro`/`consumer-rules.pro` 靠包名模式认 SDK、扫目录跟依赖清单合并（build 里的合并产物跳过），单独一条只给 medium（规则可能是删 SDK 后剩的）、-dontwarn 更弱不凑 high，com.umeng.** 这种太宽的规则分不清产品只给 low 候选，注释/成员块引用/否定模式不算集成。
 0.33.0 新加的在主 README 里：申报表能出 xlsx 了（正式表/低置信/说明分 sheet，表头冻结带筛选，格子写死文本不当公式），check 能直接拿商店的 .xlsx 模板和 Word 里改完的 .docx 对账不用另存 csv，说明 sheet/标题行/超链接真链接都认，老 .xls 明确报错；自己导出表里的低置信区整区不算已申报，剪到正式区才算。

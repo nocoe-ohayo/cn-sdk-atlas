@@ -10,7 +10,7 @@
     python -m cn_sdk_atlas scan app.apk --format sarif  # GitHub code scanning
     python -m cn_sdk_atlas scan Podfile.lock        # iOS 依赖清单也行，Podfile/Package.swift/Cartfile 声明版也行
     python -m cn_sdk_atlas scan gradle.lockfile     # Android 依赖也行
-    python -m cn_sdk_atlas scan app/build.gradle    # build.gradle(.kts)/libs.versions.toml/pom.xml 都行
+    python -m cn_sdk_atlas scan app/build.gradle    # build.gradle(.kts)/settings.gradle/libs.versions.toml/pom.xml 都行
     python -m cn_sdk_atlas scan libs/jpush.aar      # 本地 aar/jar 本体也行
     python -m cn_sdk_atlas scan app.ipa             # iOS 包也行，xcframework/framework 也行
     python -m cn_sdk_atlas scan pubspec.lock        # Flutter 依赖也行，package.json/yarn.lock/pnpm-lock.yaml 也行
@@ -150,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
         "scan", help="scan an APK/AAB/IPA, dependency file "
                      "(Podfile.lock/Package.resolved/Cartfile.resolved, "
                      "Podfile/Package.swift/Cartfile, "
-                     "gradle.lockfile/build.gradle/libs.versions.toml/"
+                     "gradle.lockfile/build.gradle/settings.gradle/"
+                     "libs.versions.toml/"
                      "pom.xml, pubspec.lock/pubspec.yaml, "
                      "package.json/package-lock.json/yarn.lock/"
                      "pnpm-lock.yaml, oh-package.json5/"

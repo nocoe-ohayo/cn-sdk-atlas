@@ -1,5 +1,5 @@
 """Android 依赖清单扫描：gradle.lockfile / build.gradle(.kts) /
-libs.versions.toml / pom.xml。
+settings.gradle(.kts) / libs.versions.toml / pom.xml。
 
 iOS 那边扫锁文件，Android 这边以前只能扫打好的包。工程里
 现成的依赖声明其实更早能查：CI 里还没打包就知道新塞了
@@ -22,7 +22,19 @@ SDK。JCore、gtc、友盟 asms/utdid 这种共用基础库不映射，
 
 构建期用的东西不算集成：buildscript 的 classpath、
 kapt/ksp/annotationProcessor、compileOnly（不打包）、
-BOM（只管版本不带代码）、*-gradle-plugin。test/debug
+BOM（只管版本不带代码）、*-gradle-plugin 坐标。例外是
+插件声明本身：神策/GrowingIO 的无埋点插件、华为
+AGConnect、MobSDK 这几家，插件就是接入的一半（Mob 的
+依赖干脆是插件按配置块塞进去的，清单里根本没有坐标），
+plugins {} / apply plugin / catalog 的 [plugins] 里写了
+就报，但只给 medium——插件在构建期跑、apply false 还
+只是给子模块备着，单独出现不实锤运行时真装了，版本
+也是插件的版本不是 SDK 的，version 字段不填。Mob 插件
+分不清接的是 ShareSDK 还是秒验，看同文件 MobSDK {}
+里的配置块，两个块都没写就两个都只给 low 候选。
+settings.gradle 里 dependencyResolutionManagement 声明
+的自定义 version catalog（不叫 libs.versions.toml 的
+那种）顺着 from(files(...)) 一起扫。test/debug
 配置里声明的照样报，但只给 medium 并标出来——它不进
 上架包，申报时得剔，藏起来反而容易漏看。注释掉的依赖
 不算，解析前先把注释剥掉。本地 aar/jar（implementation
@@ -38,6 +50,7 @@ from pathlib import Path
 from .detector import MatchList, ScanResult, _MatchCollector, _Warnings
 
 DEP_FILE_NAMES = ("gradle.lockfile", "build.gradle", "build.gradle.kts",
+                  "settings.gradle", "settings.gradle.kts",
                   "libs.versions.toml", "pom.xml")
 
 MAX_DEP_FILE_BYTES = 16 * 1024 * 1024
@@ -120,6 +133,29 @@ _COORDS = {
     # 聚合：TradPlus 的 groupId 带 ad 后缀，跟包名对不上；
     # adapter 件（tradplus-ironsource 那种）只认 tradplus 本体
     "com.tradplusad:tradplus": [("tradplus", False)],
+}
+
+# 插件 id -> [(sdk id, 共用分不清?)]。只收接入文档里明说
+# 要 apply 的：神策/GrowingIO 无埋点插件、华为 AGConnect
+# （读 agconnect-services.json，HMS 那批的标配）、MobSDK
+# （依赖是插件按 MobSDK {} 配置块塞的）。没把握的不写，
+# 比如 Bugly 的符号表插件 id 各家写法不一，宁可漏。
+# 依据：各厂商公开接入文档，2026-12 核对。
+_PLUGIN_IDS = {
+    "com.sensorsdata.analytics.android": [("sensors", False)],
+    "com.growingio.android.autotracker": [("growingio", False)],
+    "com.huawei.agconnect": [("huawei-hms", False)],
+    # Mob 一个插件管 ShareSDK 和秒验两个产品，配置块
+    # 没写明时分不清，两个都给 low 候选不替人猜
+    "com.mob.sdk": [("mob-sharesdk", True),
+                    ("mob-secverify", True)],
+}
+
+# MobSDK {} 里写了哪个配置块就是接了哪个，照 MobTech
+# 公开接入文档：ShareSDK { devInfo {...} } / SecVerify {}
+_MOB_BLOCKS = {
+    "ShareSDK": "mob-sharesdk",
+    "SecVerify": "mob-secverify",
 }
 
 # 坐标长得像 SDK、其实是构建期/共用件的，groupId 规则
@@ -224,6 +260,28 @@ class _DepCollector:
             else:
                 ev = f"{source}:{label}"
             self.inner.add(sdk_id, ev, exact)
+
+    def add_plugin(self, plugin_id, version=None, text=None):
+        """插件声明 -> medium 证据（Mob 分不清产品时 low）。
+        text 是声明所在文件的全文，Mob 靠它找配置块；
+        catalog 里声明的没有配置块上下文，照共用处理。
+        插件版本不是 SDK 版本，只进证据不填 version。"""
+        hits = _PLUGIN_IDS.get(plugin_id)
+        if not hits:
+            return
+        label = plugin_id + (f"@{version}" if version else "")
+        if plugin_id == "com.mob.sdk" and text:
+            blocks = [sid for block, sid in _MOB_BLOCKS.items()
+                      if re.search(rf"\b{block}\s*\{{", text)]
+            if blocks:
+                for sid in blocks:
+                    self.inner.add(
+                        sid, f"gradle-plugin:{label}", None)
+                return
+        for sdk_id, shared in hits:
+            kind = "gradle-plugin-shared" if shared \
+                else "gradle-plugin"
+            self.inner.add(sdk_id, f"{kind}:{label}", None)
 
     def flush_warnings(self):
         # 目录合并扫时 collector 是共用的，result() 只能调
@@ -364,6 +422,60 @@ def _resolve_vars(version: str, variables: dict) -> str:
     return re.sub(r"\$\{(\w+)\}|\$(\w+)", sub, version)
 
 
+# plugins {} 块里的声明：id 'x' version 'v' apply false /
+# id("x") version "v"。只在块里认 id，免得把别处的 id
+# 字段误认成插件。alias(libs.plugins.x) 这里解析不了，
+# catalog 的 [plugins] 段单独扫，单文件时 libs.* 引用
+# 照旧计未解析警告。
+_PLUGIN_ID_DECL = re.compile(
+    r"""\bid\s*\(?\s*(['"])([\w.-]+)\1\s*\)?"""
+    r"""(?:\s*version\b\s*\(?\s*(['"])([^'"]+)\3\s*\)?)?""")
+# 老写法：apply plugin: 'x' / apply(plugin = "x")
+_APPLY_PLUGIN = re.compile(
+    r"""apply\s+plugin\s*:\s*(['"])([\w.-]+)\1"""
+    r"""|apply\s*\(\s*plugin\s*=\s*(['"])([\w.-]+)\3\s*\)""")
+
+
+def _plugins_block_bodies(text: str):
+    """plugins { ... } 块体（花括号配平，字符串里的括号
+    不算）。pluginManagement 不是 plugins，词边界挡住。"""
+    for m in re.finditer(r"\bplugins\s*\{", text):
+        depth, i, quote = 1, m.end(), None
+        while i < len(text) and depth:
+            c = text[i]
+            if quote:
+                if c == "\\":
+                    i += 1
+                elif c == quote:
+                    quote = None
+            elif c in "'\"":
+                quote = c
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+            i += 1
+        yield text[m.end():i - 1] if depth == 0 else text[m.end():]
+
+
+def _parse_plugin_decls(text: str, col: _DepCollector) -> int:
+    """扫插件声明，返回认到的声明数（不认识的 id 也算，
+    根 build.gradle 只有 plugins 块时靠它判断文件像不像）。
+    text 须已剥注释。"""
+    found = 0
+    for body in _plugins_block_bodies(text):
+        for m in _PLUGIN_ID_DECL.finditer(body):
+            found += 1
+            version = m.group(4)
+            if version and "$" in version:
+                version = None  # 变量没解析，证据里不写假版本
+            col.add_plugin(m.group(2), version, text)
+    for m in _APPLY_PLUGIN.finditer(text):
+        found += 1
+        col.add_plugin(m.group(2) or m.group(4), None, text)
+    return found
+
+
 def _parse_build_gradle(text: str, col: _DepCollector, name: str,
                         variables: dict | None = None,
                         count_catalog_refs: bool = True):
@@ -396,11 +508,15 @@ def _parse_build_gradle(text: str, col: _DepCollector, name: str,
                       _resolve_vars(version, variables)
                       if version else None,
                       _config_kind(config))
+    # 插件声明：神策/GrowingIO/华为/Mob 那几家插件就是
+    # 接入的一半，坐标表那边 classpath 照旧跳过
+    found += _parse_plugin_decls(text, col)
     # libs.xxx 引用单扫 build.gradle 解析不出来，数一下提醒；
     # 扫目录时 toml 会被单独扫到，不重复提醒由调用方决定
     if count_catalog_refs:
         col.unresolved += len(_CATALOG_REF.findall(text))
-    if found == 0 and "dependencies" not in text:
+    if found == 0 and "dependencies" not in text \
+            and "plugins" not in text:
         raise ValueError(
             f"{name}: no dependencies block or coordinates, "
             "doesn't look like build.gradle")
@@ -422,6 +538,7 @@ def _parse_catalog(text: str, col: _DepCollector, name: str):
     if buf:
         lines.append(buf)
     entries = []
+    plugin_entries = []
     for line in lines:
         s = line.strip()
         if not s or s.startswith("#"):
@@ -440,10 +557,13 @@ def _parse_catalog(text: str, col: _DepCollector, name: str):
                 versions[key] = vm.group(2)
         elif section == "libraries":
             entries.append((key, val))
-    if section is None and not entries and not versions:
+        elif section == "plugins":
+            plugin_entries.append((key, val))
+    if section is None and not entries and not versions \
+            and not plugin_entries:
         raise ValueError(
-            f"{name}: no [versions]/[libraries] sections, "
-            "doesn't look like libs.versions.toml")
+            f"{name}: no [versions]/[libraries]/[plugins] "
+            "sections, doesn't look like libs.versions.toml")
     for _key, val in entries:
         sm = re.match(r"""(['"])((?:[\w-]+\.)+[\w-]+):([\w.-]+)"""
                       r"""(?::([^\s'":@]+))?(?:@[\w]+)?\1""", val)
@@ -465,6 +585,71 @@ def _parse_catalog(text: str, col: _DepCollector, name: str):
             if version is None:
                 col.unresolved += 1
         col.add_coord(group, artifact, version)
+    # [plugins] 段：agcp = { id = "com.huawei.agconnect",
+    # version.ref = "agcp" } 或字符串 "id:version"（华为
+    # 官方文档就是这么教声明的）。catalog 里声明了不等于
+    # 真 apply 了，跟 libraries 一个口径报，但插件本来
+    # 就只给 medium。
+    for _key, val in plugin_entries:
+        sm = re.match(r"""(['"])([\w.-]+)(?::([^'"]+))?\1""", val)
+        if sm:
+            col.add_plugin(sm.group(2), sm.group(3))
+            continue
+        fields = {k: v for k, _q, v in re.findall(
+            r"""([\w.]+)\s*=\s*(['"])([^'"]+)\2""", val)}
+        if "id" not in fields:
+            continue
+        version = fields.get("version")
+        if not version and "version.ref" in fields:
+            version = versions.get(fields["version.ref"])
+            if version is None:
+                col.unresolved += 1
+        col.add_plugin(fields["id"], version)
+
+
+# ---- settings.gradle(.kts)：插件声明 + 自定义 catalog ----
+
+_SETTINGS_MARKERS = ("pluginManagement",
+                     "dependencyResolutionManagement",
+                     "versionCatalogs", "rootProject",
+                     "include", "plugins")
+# dependencyResolutionManagement { versionCatalogs {
+#   create("deps") { from(files("gradle/deps.versions.toml")) } } }
+_CATALOG_FROM = re.compile(
+    r"""from\s*\(\s*files?\s*\(\s*(['"])([^'"]+\.toml)\1""")
+
+
+def _parse_settings(text: str, col: _DepCollector, name: str,
+                    base_dir: Path | None = None):
+    text = _strip_comments(text)
+    if text.strip() and not any(m in text
+                                 for m in _SETTINGS_MARKERS):
+        raise ValueError(
+            f"{name}: no pluginManagement / "
+            "dependencyResolutionManagement / include, "
+            "doesn't look like settings.gradle")
+    _parse_plugin_decls(text, col)
+    # 自定义 version catalog：名字不叫 libs.versions.toml
+    # 时目录扫描认不出来，settings 里写了路径就顺着扫。
+    # 只认相对路径的 .toml，绝对路径/别的后缀不跟——
+    # 扫个工程不该顺手去读工程外的文件。
+    for m in _CATALOG_FROM.finditer(text):
+        rel = m.group(2)
+        target = (base_dir / rel) if base_dir else None
+        if target is None or Path(rel).is_absolute() \
+                or not target.is_file():
+            col.warnings.append(
+                f"settings 里声明的 version catalog {rel} "
+                "没找到（或不是相对路径），没扫到，结果"
+                "可能不完整。")
+            continue
+        try:
+            _parse_catalog(_read_dep_file(target), col,
+                           target.name)
+        except (OSError, ValueError) as e:
+            col.warnings.append(
+                f"settings 里声明的 version catalog {rel} "
+                f"扫不了已跳过：{e}")
 
 
 # ---- pom.xml：Maven 声明 ----
@@ -526,6 +711,8 @@ _PARSERS = {
     "gradle.lockfile": _parse_lockfile,
     "build.gradle": _parse_build_gradle,
     "build.gradle.kts": _parse_build_gradle,
+    "settings.gradle": _parse_settings,
+    "settings.gradle.kts": _parse_settings,
     "libs.versions.toml": _parse_catalog,
     "pom.xml": _parse_pom,
 }
@@ -558,8 +745,13 @@ def _sniff_kind(path: Path) -> str | None:
     if lines and all(_LOCK_LINE.match(ln) or ln == "empty="
                      for ln in lines[:20]):
         return "gradle.lockfile"
-    if re.search(r"^\[(versions|libraries)\]", text, re.M):
+    if re.search(r"^\[(versions|libraries|plugins)\]", text, re.M):
         return "libs.versions.toml"
+    # pluginManagement / rootProject 只出现在 settings 里，
+    # 改过名也认；build.gradle 改名照旧不猜
+    if "pluginManagement" in text or "rootProject" in text \
+            or "dependencyResolutionManagement" in text:
+        return "settings.gradle"
     return None
 
 
@@ -619,10 +811,14 @@ def scan_dep_file_detailed(path: str | Path,
     if kind is None:
         raise ValueError(
             f"{p.name}: not a gradle.lockfile / build.gradle(.kts) / "
-            "libs.versions.toml / pom.xml (by name or content)")
+            "settings.gradle(.kts) / libs.versions.toml / "
+            "pom.xml (by name or content)")
     col = _DepCollector(sdks)
     text = _read_dep_file(p)
-    if kind in ("build.gradle", "build.gradle.kts"):
+    if kind in ("settings.gradle", "settings.gradle.kts"):
+        # 自定义 catalog 的相对路径以 settings 所在目录为准
+        _parse_settings(text, col, p.name, p.parent)
+    elif kind in ("build.gradle", "build.gradle.kts"):
         # 版本变量常在工程根的 gradle.properties，模块在
         # app/ 底下，往上找两层，近的覆盖远的
         variables = {}

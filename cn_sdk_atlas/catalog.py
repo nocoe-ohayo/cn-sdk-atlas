@@ -23,7 +23,7 @@ import re
 
 from .crossplat import _NPM_ALIASES, _PUB_ALIASES
 from .detector import DATA_TYPE_ZH, _esc
-from .gradle import _COORDS
+from .gradle import _COORDS, _PLUGIN_IDS
 from .harmony import _BRAND_TOKENS
 from .ios import _ALIASES as _IOS_ALIASES
 from .ios import _REPO_ALIASES
@@ -45,6 +45,9 @@ def sdk_aliases(sdk_id: str, sdk: dict | None = None) -> dict:
             in _REPO_ALIASES.items() if sid == sdk_id]
     gradle = [(coord, weak) for coord, hits in _COORDS.items()
               for sid, weak in hits if sid == sdk_id]
+    gradle_plugin = [(pid, weak)
+                     for pid, hits in _PLUGIN_IDS.items()
+                     for sid, weak in hits if sid == sdk_id]
     pub = [(name, weak) for name, (sid, weak)
            in _PUB_ALIASES.items() if sid == sdk_id]
     npm = [(name, weak) for name, (sid, weak)
@@ -63,6 +66,7 @@ def sdk_aliases(sdk_id: str, sdk: dict | None = None) -> dict:
                 if sid == sdk_id]
     web = [(h, False) for h in (sdk or {}).get("web_hosts", [])]
     return {"ios": sorted(ios), "gradle": sorted(gradle),
+            "gradle-plugin": sorted(gradle_plugin),
             "pub": sorted(pub), "npm": sorted(npm),
             "harmony": sorted(harmony),
             "unity": sorted(set(unity)),
@@ -132,10 +136,15 @@ def coverage(sdk: dict, aliases: dict | None = None) -> dict:
             + "（Podfile/Package.swift/Cartfile/project.pbxproj 声明版同名认）"
             if aliases["ios"]
             else "没登记 pod/SPM 别名，清单和 framework 都认不出",
-        "gradle/maven/bazel": "、".join(
+        "gradle/maven/bazel": ("、".join(
             n for n, _ in aliases["gradle"])
             or "没登记精确坐标；groupId 正好是包名前缀"
-               "（或在它底下）时靠前缀规则认",
+               "（或在它底下）时靠前缀规则认")
+            + ("；插件声明 " + "、".join(
+                n for n, _ in aliases.get("gradle-plugin", []))
+               + "（plugins {}/apply plugin/catalog [plugins]，"
+                 "单独只给 medium）"
+               if aliases.get("gradle-plugin") else ""),
         "flutter pub": "、".join(
             n for n, _ in aliases["pub"])
             or "没登记 pub 包名，pubspec 认不出",

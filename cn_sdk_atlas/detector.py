@@ -180,11 +180,13 @@ class Match:
             if e.startswith("snapshot:") and \
                     e[9:] in ("high", "medium", "low"):
                 return e[9:]
-        if kinds & {"meta-shared", "keep-shared"} and kinds <= {
+        if kinds & {"meta-shared", "keep-shared",
+                    "gradle-plugin-shared"} and kinds <= {
                 "meta", "meta-shared", "keep-shared",
-                "keep-warn"}:
-            # 共用 meta-key / 太宽的 keep 规则：分不清
-            # 兄弟 SDK 里到底哪个，是候选不是结论
+                "keep-warn", "gradle-plugin",
+                "gradle-plugin-shared"}:
+            # 共用 meta-key / 太宽的 keep 规则 / Mob 插件
+            # 分不清 ShareSDK 还是秒验：是候选不是结论
             return "low"
         if kinds & {"package", "manifest-class"}:
             return "high"
@@ -248,6 +250,7 @@ class Match:
                         "vcpkg-name", "vcpkg-host",
                         "conan-name", "conan-build",
                         "keep-shared", "keep-warn",
+                        "gradle-plugin", "gradle-plugin-shared",
                         "web-local", "web-config"}) >= 2:
             return "high"
         return "medium"
@@ -264,6 +267,9 @@ class Match:
         if "snapshot" in kinds:
             return f"{conf}（基线快照记录）"
         if conf == "low":
+            if "gradle-plugin-shared" in kinds and \
+                    "meta-shared" not in kinds:
+                return "low（Mob 插件分不清 ShareSDK 还是秒验）"
             if "keep-shared" in kinds and \
                     "meta-shared" not in kinds:
                 return "low（keep 规则太宽，分不清哪个产品）"
@@ -354,6 +360,8 @@ class Match:
             return "medium（仅 keep 规则命中，可能是删 SDK 后剩的规则，请人工确认）"
         if kinds == {"keep-warn"}:
             return "medium（仅 -dontwarn 规则命中，请人工确认）"
+        if kinds == {"gradle-plugin"}:
+            return "medium（仅 Gradle 插件声明命中，插件在构建期跑，请人工确认运行时真装了）"
         if kinds == {"abc"}:
             return "medium（仅鸿蒙 abc 字符串命中，请人工确认）"
         if kinds & {"framework-shared", "static-lib-shared",
@@ -2544,6 +2552,11 @@ def _declaration_notes(matches, confirmed, source_kind,
         notes.append("本表来自依赖清单/声明：锁文件证明解析到了确切版本、"
                      "声明版只是约束，都不证明它链进了上架的 target，"
                      "测试/其他平台 target 的依赖请剔除后再申报。")
+    if any(e.startswith("gradle-plugin")
+           for m in matches for e in m.evidence):
+        notes.append("带 Gradle 插件声明证据的行：插件在构建期跑，"
+                     "apply false 只是给子模块备着，证据里的版本是"
+                     "插件版本不是 SDK 版本，申报前确认运行时真装了。")
     if source_kind == "archive" and confirmed:
         notes.append("本表来自扫 aar/jar 本体：它证明库文件里有这些 SDK，"
                      "不证明 app 真的引用了这一份，申报前确认它真在"
