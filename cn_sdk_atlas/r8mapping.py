@@ -324,10 +324,13 @@ def _keep_statements(text: str):
         if option not in _KEEP_STRONG | _KEEP_WEAK:
             i = m.end()
             continue
-        # 语句到 { 或行尾为止
-        end = m.end()
-        while end < n and text[end] not in "{\n":
-            end += 1
+        # 语句到成员块 {、下一条选项或文件尾为止。
+        # class spec 可以跨行（-keep class 换行写类名、
+        # implements 换行），只认一行会整条漏掉。
+        stop = re.search(
+            r"\{|\s-(?:keep\w*|dontwarn|dontnote|if)\b"
+            r"|(?m:^[ \t]*-\w)", text[m.end():])
+        end = m.end() + stop.start() if stop else n
         spec = text[m.end():end]
         # 跳过成员块（花括号配平）
         if end < n and text[end] == "{":
@@ -366,8 +369,9 @@ def _keep_statements(text: str):
                 patterns.append(tok)
                 state = "done"
             elif state == "super":
+                # implements 后面可以跟一串接口，逗号分隔，
+                # 都收，别只认第一个
                 patterns.append(tok)
-                state = "done"
         for pat in patterns:
             out.append((option, pat))
     return out
@@ -435,8 +439,13 @@ def scan_keep_rules_detailed(path: str | Path,
                  if pre.startswith(literal + ".")]
         # 同一 SDK 多条前缀命中只算一个
         under = list({s["id"]: s for s in under}.values())
-        if len(under) == 1 and option in _KEEP_STRONG:
-            ev = f"keep:{pattern}"
+        if len(under) == 1:
+            # -dontwarn cn.jpush.** 这种宽一层但只指向
+            # 一家的，以前直接丢；跟精确模式一个口径
+            # 给 keep-warn，别时有时无
+            kind = "keep" if option in _KEEP_STRONG \
+                else "keep-warn"
+            ev = f"{kind}:{pattern}"
             if ev not in evidence.setdefault(under[0]["id"], []):
                 evidence[under[0]["id"]].append(ev)
         elif len(under) > 1:

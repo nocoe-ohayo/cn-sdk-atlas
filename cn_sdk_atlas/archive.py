@@ -13,7 +13,7 @@
 * aar 的 AndroidManifest.xml 是明文 XML，meta-data 和
   组件类名照 APK 的口径读；jni/<abi>/*.so 验 ELF 头。
 * classes.jar 和 libs/*.jar 是 aar 的标准布局，钻进去扫；
-  jar 里套 jar（fat jar）也钻一层。再深就不钻了，警告。
+  jar 里套 jar、嵌 aar（fat jar）也钻。再深就不钻了，警告。
 * META-INF/maven/**/pom.properties 是 Maven 打包时留的
   坐标，照 Gradle 那张坐标表认 SDK、带确切版本。类名被
   混淆/relocate 过的 jar，坐标可能是唯一线索。
@@ -141,9 +141,13 @@ def _valid_class_head(head: bytes) -> bool:
 
 def _parse_manifest_mf(text: str) -> str | None:
     """MANIFEST.MF 的 Implementation-Version / Bundle-Version。
-    续行以单个空格开头，先拼回去再找。"""
+    续行以单个空格开头，先拼回去再找。只认主节（第一个
+    空行之前）：后面是 per-entry 分节，里面写的版本是
+    那个条目/别的库的，拿来安给整个包是张冠李戴。"""
     lines: list[str] = []
     for line in text.splitlines():
+        if not line.strip():
+            break
         if line.startswith(" ") and lines:
             lines[-1] += line[1:]
         else:
@@ -164,17 +168,22 @@ def _parse_pom_properties(text: str) -> tuple[str, str, str | None] | None:
         line = line.strip()
         if not line or line.startswith(("#", "!")):
             continue
-        key, sep, value = line.partition("=")
-        if sep:
-            props[key.strip()] = value.strip()
+        # Java properties 的分隔符可以是 =、: 或空白，
+        # Maven 生成的是 =，手工/relocate 过的冒号也见过
+        m = re.match(r"([^=:\s]+)\s*(?:[=:]|\s)\s*(.*)$", line)
+        if m:
+            props[m.group(1)] = m.group(2).strip()
     group, artifact = props.get("groupId"), props.get("artifactId")
     if not group or not artifact:
         return None
     return group, artifact, props.get("version") or None
 
 
-def _collect_zip(zf: zipfile.ZipFile, st: _ArchiveState, depth: int):
-    """从一个 aar/jar（或嵌套 jar）里收集证据进 st。"""
+def _collect_zip(zf: zipfile.ZipFile, st: _ArchiveState, depth: int,
+                 container_aar: bool = False):
+    """从一个 aar/jar（或嵌套 jar/aar）里收集证据进 st。
+    container_aar 表示这一层本身是嵌在 jar 里的 aar，
+    它的 AndroidManifest.xml 照样是真证据。"""
     warnings = st.warnings
     infos = zf.infolist()
     if len(infos) > MAX_ENTRIES:
@@ -228,9 +237,11 @@ def _collect_zip(zf: zipfile.ZipFile, st: _ArchiveState, depth: int):
             if descriptor not in st.descriptor_set:
                 st.descriptor_set.add(descriptor)
                 st.descriptors.append(descriptor)
-        elif name == "classes.jar" or name.endswith(".jar"):
-            # aar 的 classes.jar / libs/*.jar，jar 套 jar 也钻。
-            # assets 里的 jar 上面已经按载荷警告了，不钻。
+        elif name == "classes.jar" or name.endswith(
+                (".jar", ".aar")):
+            # aar 的 classes.jar / libs/*.jar，jar 套 jar、
+            # jar 里嵌 aar（fat jar 打包本地库的常见形状）
+            # 也钻。assets 里的上面已经按载荷警告了，不钻。
             if depth >= 2:
                 warnings.append(
                     f"{name} 嵌套太深未扫描，里面的 SDK 可能漏报。"
@@ -242,11 +253,13 @@ def _collect_zip(zf: zipfile.ZipFile, st: _ArchiveState, depth: int):
                 continue
             try:
                 with zipfile.ZipFile(io.BytesIO(blob)) as inner:
-                    _collect_zip(inner, st, depth + 1)
+                    _collect_zip(inner, st, depth + 1,
+                                 name.endswith(".aar"))
             except Exception as e:
                 warnings.append(f"{name} 不是合法 jar/zip，"
                                 f"已跳过：{e}")
-        elif name == "AndroidManifest.xml" and depth == 0:
+        elif name == "AndroidManifest.xml" and (
+                depth == 0 or container_aar):
             st.manifest_seen = True
             blob = _read_capped(zf, info, MAX_MANIFEST_BYTES,
                                 st.budget, warnings)

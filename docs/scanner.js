@@ -846,14 +846,14 @@ function confidenceOf(evidence) {
   if (kinds.has("meta-shared") && [...kinds].every((k) => k === "meta" || k === "meta-shared"))
     return "low";
   if (kinds.has("package") || kinds.has("manifest-class")) return "high";
-  if (kinds.size === 2 && kinds.has("so") && kinds.has("meta")) {
-    // 通用 key 名不构成第二证据，不能帮 .so 凑 high
-    const keys = evidence.filter((e) => e.startsWith("meta:"))
-      .map((e) => e.slice(5));
-    if (keys.length && keys.every((k) => GENERIC_META.has(k)))
-      return "medium";
-  }
-  if ([...kinds].filter((k) => k !== "meta-shared").length >= 2) return "high";
+  // 通用 key 名不构成第二证据，不能帮 .so/引用凑 high，
+  // 跟 Python 版一个口径：计数时不算它
+  const metaKeys = evidence.filter((e) => e.startsWith("meta:"))
+    .map((e) => e.slice(5).split(" (")[0]);
+  const genericMeta = metaKeys.length
+    && metaKeys.every((k) => GENERIC_META.has(k));
+  if ([...kinds].filter((k) => k !== "meta-shared"
+      && !(genericMeta && k === "meta")).length >= 2) return "high";
   return "medium";
 }
 

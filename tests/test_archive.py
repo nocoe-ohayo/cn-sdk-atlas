@@ -397,5 +397,55 @@ class ArchiveScanTest(unittest.TestCase):
         self.assertIn("refusing to overwrite", err.getvalue())
 
 
+class NestedArchiveFixesTest(unittest.TestCase):
+    def test_jar_embedding_aar_scanned(self):
+        # fat jar 里嵌 aar 是打包本地库的常见形状，
+        # 以前静默漏掉，里面的 SDK 全瞎
+        aar = zip_bytes({
+            "classes.jar": zip_bytes(jar_entries(
+                "cn.jpush.android.api.JPushInterface")),
+            "AndroidManifest.xml": MANIFEST,
+        })
+        with TemporaryDirectory() as td:
+            p = write(Path(td) / "fat.jar", {
+                **jar_entries("com.example.Main"),
+                "libs/jpush.aar": aar,
+            })
+            r = scan_archive_detailed(p, SDKS)
+        by_id = {m.sdk["id"]: m for m in r.matches}
+        self.assertIn("jpush", by_id)
+        self.assertEqual(by_id["jpush"].confidence, "high")
+
+    def test_manifest_mf_section_version_ignored(self):
+        # per-entry 分节里的版本是别的条目的，
+        # 不能安给整个包唯一检出的 SDK
+        with TemporaryDirectory() as td:
+            p = write(Path(td) / "x.jar", {
+                **jar_entries(
+                    "cn.jpush.android.api.JPushInterface"),
+                "META-INF/MANIFEST.MF":
+                    "Manifest-Version: 1.0\n\n"
+                    "Name: com/example/\n"
+                    "Implementation-Version: 9.9.9-other\n",
+            })
+            r = scan_archive_detailed(p, SDKS)
+        m = {x.sdk["id"]: x for x in r.matches}["jpush"]
+        self.assertIsNone(m.version)
+
+    def test_pom_properties_colon_separator(self):
+        with TemporaryDirectory() as td:
+            p = write(Path(td) / "y.jar", {
+                **jar_entries("com.example.Main"),
+                "META-INF/maven/cn.jiguang.sdk/jpush/"
+                "pom.properties":
+                    "groupId: cn.jiguang.sdk\n"
+                    "artifactId: jpush\n"
+                    "version: 5.0.0\n",
+            })
+            r = scan_archive_detailed(p, SDKS)
+        m = {x.sdk["id"]: x for x in r.matches}["jpush"]
+        self.assertEqual(m.version, "5.0.0")
+
+
 if __name__ == "__main__":
     unittest.main()

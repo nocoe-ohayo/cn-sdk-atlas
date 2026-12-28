@@ -183,10 +183,12 @@ class Match:
         if kinds & {"meta-shared", "keep-shared",
                     "gradle-plugin-shared"} and kinds <= {
                 "meta", "meta-shared", "keep-shared",
-                "keep-warn", "gradle-plugin",
                 "gradle-plugin-shared"}:
             # 共用 meta-key / 太宽的 keep 规则 / Mob 插件
-            # 分不清 ShareSDK 还是秒验：是候选不是结论
+            # 分不清 ShareSDK 还是秒验：是候选不是结论。
+            # 但已经有 gradle-plugin / keep-warn 这种指向
+            # 具体产品的 medium 证据时，共用候选不能把
+            # 它反过来拉成 low——证据只增不减。
             return "low"
         if kinds & {"package", "manifest-class"}:
             return "high"
@@ -224,14 +226,18 @@ class Match:
         if kinds & {"framework", "bundle-id", "static-lib", "dylib"}:
             return "high"
         # package-ref 单独出现只是 medium（引用了≠装了），
-        # 和 .so/meta 凑双证据时走下面的 >=2 -> high
-        if kinds == {"so", "meta"}:
-            # 通用 key 名（PUSH_APPID 谁家自有推送都可能叫）不构成
-            # 第二证据，不能帮 .so 凑 high
-            keys = {e[5:] for e in self.evidence if e.startswith("meta:")}
-            if keys and keys <= GENERIC_META_KEYS:
-                return "medium"
-        if len(kinds - {"meta-shared", "pod-shared",
+        # 和 .so/meta 凑双证据时走下面的 >=2 -> high。
+        # 通用 key 名（PUSH_APPID 谁家自有推送都可能叫）
+        # 不构成第二证据：以前只挡了 .so+meta，引用+
+        # 通用 key 照样凑出 high，现在计数时直接不算它。
+        weak = set()
+        # 目录合并扫会给证据缀 " (文件名)"，比对前先切掉
+        meta_keys = {e[5:].split(" (", 1)[0]
+                     for e in self.evidence
+                     if e.startswith("meta:")}
+        if meta_keys and meta_keys <= GENERIC_META_KEYS:
+            weak.add("meta")
+        if len(kinds - weak - {"meta-shared", "pod-shared",
                         "podfile-shared", "podfile-test",
                         "package-swift-shared",
                         "cartfile-shared",

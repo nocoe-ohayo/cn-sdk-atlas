@@ -334,5 +334,127 @@ class TestPluginConfidenceRules(unittest.TestCase):
                          {"mob-sharesdk", "mob-secverify"})
 
 
+class TestMobCrossFile(unittest.TestCase):
+    """插件声明和 MobSDK {} 配置块不在同一份文件时
+    跨文件定产品：根目录 apply false + app 模块写
+    ShareSDK，以前确认的那个还被共用证据拉成 low，
+    秒验也留着当候选。"""
+
+    def setUp(self):
+        self.sdks = load_dataset()
+
+    def test_root_plugin_app_config_block(self):
+        with TemporaryDirectory() as d:
+            _write(d, "build.gradle",
+                   "plugins { id 'com.mob.sdk' "
+                   "version '2024.1' apply false }\n")
+            _write(d, "app/build.gradle",
+                   "MobSDK { ShareSDK { devInfo { } } }\n"
+                   "dependencies {}\n")
+            r = scan_any_detailed(Path(d), self.sdks)
+        by_id = _by_id(r)
+        self.assertEqual(set(by_id), {"mob-sharesdk"})
+        self.assertEqual(by_id["mob-sharesdk"].confidence,
+                         "medium")
+
+
+class TestSettingsCatalogEscape(unittest.TestCase):
+    """settings 里 catalog 路径 ../ 跳出工程、软链接
+    指到工程外，都不跟——扫工程不读工程外的文件。"""
+
+    def setUp(self):
+        self.sdks = load_dataset()
+
+    def _settings(self, ref):
+        return ("dependencyResolutionManagement { "
+                "versionCatalogs { create(\"deps\") { "
+                f"from(files(\"{ref}\")) }} }} }}\n")
+
+    def test_dotdot_escape_not_followed(self):
+        with TemporaryDirectory() as d:
+            _write(d, "outside.toml",
+                   '[libraries]\njpush = '
+                   '"cn.jiguang.sdk:jpush:5.0.0"\n')
+            p = _write(d, "proj/settings.gradle",
+                       self._settings("../outside.toml"))
+            r = scan_any_detailed(p, self.sdks)
+        self.assertEqual(r.matches, [])
+        self.assertTrue(any("不在工程目录" in w
+                            for w in r.warnings))
+
+    def test_symlink_escape_not_followed(self):
+        with TemporaryDirectory() as d:
+            outside = _write(d, "outside.toml",
+                             '[libraries]\njpush = '
+                             '"cn.jiguang.sdk:jpush:5.0.0"\n')
+            proj = Path(d) / "proj"
+            proj.mkdir()
+            (proj / "link.toml").symlink_to(outside)
+            p = _write(d, "proj/settings.gradle",
+                       self._settings("link.toml"))
+            r = scan_any_detailed(p, self.sdks)
+        self.assertEqual(r.matches, [])
+
+
+class TestGradleParsingFixes(unittest.TestCase):
+    def setUp(self):
+        self.sdks = load_dataset()
+
+    def _scan(self, name, text):
+        with TemporaryDirectory() as d:
+            return scan_any_detailed(
+                _write(d, name, text), self.sdks)
+
+    def test_kotlin_nested_block_comment(self):
+        # Kotlin 块注释能嵌套，内层 */ 之后还在注释里
+        r = self._scan(
+            "build.gradle.kts",
+            "/* outer\n/* inner */\n"
+            "dependencies { implementation("
+            "\"cn.jiguang.sdk:jpush:5.0.0\") }\n"
+            "still comment */\n"
+            "dependencies { implementation("
+            "\"com.tencent.bugly:crashreport:4.0\") }\n")
+        self.assertEqual(set(_by_id(r)), {"bugly"})
+
+    def test_catalog_brace_in_comment_and_quoted_key(self):
+        r = self._scan(
+            "libs.versions.toml",
+            "[libraries] # { deps\n"
+            '"my.jpush" = "cn.jiguang.sdk:jpush:5.0"\n'
+            'bugly = "com.tencent.bugly:crashreport:4.0" '
+            '# pinned }\n')
+        self.assertEqual(set(_by_id(r)), {"jpush", "bugly"})
+
+    def test_unresolved_var_mid_version_not_exact(self):
+        r = self._scan(
+            "build.gradle",
+            "dependencies { implementation "
+            "'cn.jiguang.sdk:jpush:5.0-$buildNum' }\n")
+        m = _by_id(r)["jpush"]
+        self.assertIsNone(m.version)
+        self.assertTrue(any("动态版本" in w
+                            for w in r.warnings))
+
+    def test_provided_config_not_packaged(self):
+        r = self._scan(
+            "build.gradle",
+            "dependencies { provided "
+            "'cn.jiguang.sdk:jpush:5.0.0' }\n")
+        self.assertEqual(r.matches, [])
+
+    def test_plugin_plus_broad_keep_stays_medium(self):
+        # 已确认的 medium 证据不能被共用候选拉成 low
+        m = Match(sdk={}, evidence=[
+            "gradle-plugin:com.huawei.agconnect",
+            "keep-shared:com.huawei.**"])
+        self.assertEqual(m.confidence, "medium")
+
+    def test_generic_meta_does_not_pad_ref_to_high(self):
+        m = Match(sdk={}, evidence=[
+            "package-ref:com.igexin.sdk", "meta:PUSH_APPID"])
+        self.assertEqual(m.confidence, "medium")
+
+
 if __name__ == "__main__":
     unittest.main()

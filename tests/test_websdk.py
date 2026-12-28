@@ -150,5 +150,50 @@ class WebSdkTest(unittest.TestCase):
             self.assertEqual(list(r), [])
 
 
+class JsCommentTest(unittest.TestCase):
+    """JS 注释里写掉的脚本/import 不算集成，以前只剥
+    HTML 注释，这批全报 high。字符串/正则/模板串里
+    的 // 是真地址，不能误剥。"""
+
+    def test_js_line_and_block_comments_ignored(self):
+        r = _scan(
+            "<html><script>\n"
+            "// removed: https://hm.baidu.com/hm.js?secret\n"
+            "/* gone: https://s9.cnzz.com/z_stat.php?id=9 */\n"
+            "var x = 1;\n</script></html>")
+        self.assertEqual(r.matches, [])
+        r = _scan("/*\nimport sa from 'sa-sdk-javascript'\n*/\n",
+                  "main.ts")
+        self.assertEqual(r.matches, [])
+
+    def test_string_and_regex_urls_kept(self):
+        r = _scan(
+            "const r = /https?:\\/\\//;\n"
+            "load('https://hm.baidu.com/hm.js?a=1')\n",
+            "main.js")
+        self.assertIn("baidu-tongji", _by_id(r))
+        r = _scan(
+            "const u = `https://hm.baidu.com/hm.js?x=${id}`;\n",
+            "main.js")
+        self.assertIn("baidu-tongji", _by_id(r))
+
+    def test_unquoted_src_and_port(self):
+        r = _scan(
+            "<script src=https://hm.baidu.com:443/hm.js?x=1>"
+            "</script>")
+        m = _by_id(r)["baidu-tongji"]
+        self.assertEqual(m.evidence, ["web:hm.baidu.com/hm.js"])
+
+    def test_import_subpath_bare_require_dynamic(self):
+        r = _scan(
+            "import sa from "
+            "'sa-sdk-javascript/dist/web/sensorsdata.es6.js'\n"
+            "require('weixin-js-sdk')\n", "main.ts")
+        self.assertEqual(set(_by_id(r)), {"sensors", "wechat"})
+        r = _scan("const m = await import('sa-sdk-javascript')\n",
+                  "main.ts")
+        self.assertIn("sensors", _by_id(r))
+
+
 if __name__ == "__main__":
     unittest.main()

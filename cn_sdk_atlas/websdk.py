@@ -22,7 +22,9 @@ GrowingIO 的 gio.js、微信 jweixin、高德 JS API、
 对。本地下载的 sensorsdata.min.js 这种只有文件名，
 只给 medium。神策 server_url 单独出现也只给
 medium，它可能是示例配置。npm import 只认行首的
-import/require，动态拼出来的地址看不见。
+import/require（含子路径和 dynamic import 字面量），
+动态拼出来的地址看不见。JS 注释里写掉的脚本地址/
+import 已剔，字符串里的真地址照认。
 """
 
 import re
@@ -85,10 +87,11 @@ _IMPORTS = {
 }
 
 # host+path 提取：path 只收 URL 安全字符，到 ?/%/引号
-# 就停——query 里的 id/key/token 永远进不了证据
+# 就停——query 里的 id/key/token 永远进不了证据。
+# host 后面带 :443 这种端口也认，端口不进证据。
 _HOST_PATH = re.compile(
     r"(?<![\w.-])((?:[a-z0-9-]+\.)+[a-z]{2,})"
-    r"(/[A-Za-z0-9._~/-]*)?")
+    r"(?::\d+)?(/[A-Za-z0-9._~/-]*)?")
 
 
 def web_kind(path: str | Path) -> str | None:
@@ -150,6 +153,150 @@ def _strip_html_comments(text: str) -> str:
     return re.sub(r"<!--.*?-->", "", text, flags=re.S)
 
 
+_REGEX_PREV_WORDS = {"return", "typeof", "case", "in", "of",
+                     "new", "delete", "void", "yield",
+                     "await", "do", "else"}
+
+
+def _strip_js_comments(text: str) -> str:
+    """剥 JS 的 // 和 /* */ 注释，注释掉的脚本地址/
+    import 不算集成（以前只剥了 HTML 注释，JS 里注释
+    掉的百度统计照样报 high）。字符串、模板串、正则是
+    字面量里的 // 不是注释——'https://hm.baidu.com/...'
+    剥错了就把真证据剥没了。注释换成空格、换行保留，
+    行首 import 的判定不受影响。"""
+    out = []
+    i, n = 0, len(text)
+    prev = ""        # 上一个有意义的字符
+    prev_word = ""
+    while i < n:
+        c = text[i]
+        if c in "'\"`":
+            # 字符串/模板串整段抄过去；模板串 ${} 里是
+            # 代码，里面的注释照剥，靠栈记嵌套
+            stack = [c]
+            out.append(c)
+            i += 1
+            while i < n and stack:
+                ch = text[i]
+                top = stack[-1]
+                if top == "brace":
+                    # ${ {x:1} } 里面的花括号配平，
+                    # 字符串里的 } 不算
+                    if ch in "'\"`":
+                        stack.append(ch)
+                    elif ch == "{":
+                        stack.append("brace")
+                    elif ch == "}":
+                        stack.pop()
+                    out.append(ch)
+                    i += 1
+                    continue
+                if top == "code":
+                    if text.startswith("//", i):
+                        end = text.find("\n", i)
+                        end = n if end < 0 else end
+                        out.append(" " * (end - i))
+                        i = end
+                        continue
+                    if text.startswith("/*", i):
+                        end = text.find("*/", i + 2)
+                        end = n if end < 0 else end + 2
+                        out.append("".join(
+                            "\n" if x == "\n" else " "
+                            for x in text[i:end]))
+                        i = end
+                        continue
+                    if ch in "'\"`":
+                        stack.append(ch)
+                    elif ch == "{":
+                        stack.append("brace")
+                    elif ch == "}":
+                        # 闭合 ${ 或里面的 {，回到模板串
+                        stack.pop()
+                    out.append(ch)
+                    i += 1
+                    continue
+                if ch == "\\" and i + 1 < n:
+                    out.append(text[i:i + 2])
+                    i += 2
+                    continue
+                if top == "`" and text.startswith("${", i):
+                    stack.append("code")
+                    out.append("${")
+                    i += 2
+                    continue
+                if ch == top:
+                    stack.pop()
+                out.append(ch)
+                i += 1
+            prev, prev_word = c, ""
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            out.append(" " * (end - i))
+            i = end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.append("".join("\n" if x == "\n" else " "
+                               for x in text[i:end]))
+            i = end
+        elif c == "/" and (prev in "(,=:[!&|?{};+-*%<>^~"
+                           or prev_word in _REGEX_PREV_WORDS
+                           or not prev):
+            # 正则字面量：/https?:\/\// 里的 // 不是注释。
+            # 除法前面是标识符/数字/右括号，不会走到这。
+            j, in_class = i + 1, False
+            while j < n and text[j] != "\n":
+                if text[j] == "\\":
+                    j += 1
+                elif text[j] == "[":
+                    in_class = True
+                elif text[j] == "]":
+                    in_class = False
+                elif text[j] == "/" and not in_class:
+                    break
+                j += 1
+            if j < n and text[j] == "/" and j > i + 1:
+                j += 1
+                while j < n and text[j].isalpha():
+                    j += 1
+                out.append(text[i:j])
+                i = j
+                prev, prev_word = "/", ""
+            else:
+                out.append(c)
+                i += 1
+                prev, prev_word = c, ""
+        else:
+            out.append(c)
+            i += 1
+            if not c.isspace():
+                prev = c
+                if c.isalnum() or c in "_$":
+                    prev_word += c
+                else:
+                    prev_word = ""
+    return "".join(out)
+
+
+_SCRIPT_BLOCK = re.compile(
+    r"(<script\b[^>]*>)(.*?)(</script\s*>)", re.I | re.S)
+
+
+def _strip_comments(text: str, suffix: str) -> str:
+    """html/vue 只剥 <script> 块里的 JS 注释——标签里
+    未加引号的 src=https://... 不是注释，整文件剥会
+    把它连同真证据一起剥掉。js/ts 整文件剥。"""
+    text = _strip_html_comments(text)
+    if suffix in (".js", ".mjs", ".ts", ".tsx"):
+        return _strip_js_comments(text)
+    return _SCRIPT_BLOCK.sub(
+        lambda m: m.group(1)
+        + _strip_js_comments(m.group(2)) + m.group(3), text)
+
+
 def scan_web_detailed(path: str | Path,
                       sdks: list[dict]) -> ScanResult:
     p = Path(path)
@@ -174,7 +321,7 @@ def scan_web_detailed(path: str | Path,
             raise ValueError(
                 f"{p.name}: not valid UTF-8/GBK text") \
                 from None
-    text = _strip_html_comments(text)
+    text = _strip_comments(text, p.suffix.lower())
     by_id = {s["id"]: s for s in sdks}
     evidence: dict[str, list[str]] = {}
     versions: dict[str, set[str]] = {}
@@ -212,12 +359,21 @@ def scan_web_detailed(path: str | Path,
                    for ev in evidence.get(sdk_id, [])):
                 continue
             add(sdk_id, f"web-local:{m.group(0)}")
-    # npm import：行首 import/require 才认
+    # npm import：行首 import/require 才认，子路径
+    # （sa-sdk-javascript/dist/...）、裸 require('x')、
+    # dynamic import('x') 字面量也算，拼出来的看不见
     for pkg, sdk_id in _IMPORTS.items():
         pat = re.compile(
-            r"^\s*(?:import\b[^'\"]*from\s*|import\s*|"
-            r"(?:const|let|var)\s+[^=]*=\s*require\(\s*)"
-            r"['\"]" + re.escape(pkg) + r"['\"]", re.M)
+            r"(?:^|(?<=>))\s*(?:import\b[^'\"]*from\s*|"
+            r"import\s*\(?\s*|"
+            r"(?:const|let|var)\s+[^=]*=\s*require\(\s*|"
+            r"require\(\s*)"
+            r"['\"]" + re.escape(pkg)
+            + r"(?:/[^'\"]*)?['\"]"
+            # dynamic import 常写成 await import('x')，
+            # 不在行首，单独认字面量
+            r"|\bimport\(\s*['\"]" + re.escape(pkg)
+            + r"(?:/[^'\"]*)?['\"]", re.M)
         if pat.search(text):
             add(sdk_id, f"web-import:{pkg}")
     matches = []

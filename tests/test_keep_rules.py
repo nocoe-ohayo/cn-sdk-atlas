@@ -141,5 +141,34 @@ class KeepRulesTest(unittest.TestCase):
                       "declaration"]), 0)
 
 
+class KeepMultilineTest(unittest.TestCase):
+    def test_spec_spanning_lines(self):
+        # -keep class 换行写类名、implements 换行，
+        # 以前只认一行，整条漏掉
+        r = _scan(
+            "-keep class\n"
+            "    com.umeng.analytics.** { *; }\n"
+            "-keep class com.example.Foo\n"
+            "    implements cn.jpush.android.api.I\n"
+            "{\n    *;\n}\n")
+        self.assertEqual(set(_by_id(r)),
+                         {"umeng-analytics", "jpush"})
+
+    def test_multiple_interfaces(self):
+        r = _scan(
+            "-keep class com.example.Foo implements "
+            "com.umeng.analytics.I, cn.jpush.android.api.I2\n")
+        self.assertEqual(set(_by_id(r)),
+                         {"umeng-analytics", "jpush"})
+
+    def test_dontwarn_broad_single_owner(self):
+        # cn.jpush.** 宽一层但只指向极光一家，
+        # 以前 -dontwarn 这条直接丢
+        r = _scan("-dontwarn cn.jpush.**\n")
+        m = _by_id(r)["jpush"]
+        self.assertEqual(m.confidence, "medium")
+        self.assertIn("keep-warn:cn.jpush.**", m.evidence)
+
+
 if __name__ == "__main__":
     unittest.main()

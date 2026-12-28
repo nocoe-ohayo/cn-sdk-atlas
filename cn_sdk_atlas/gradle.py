@@ -197,6 +197,7 @@ def _prefix_index(sdks):
 # 处理器、compileOnly）；只进 test/debug 包的标 test。
 _SKIP_CONFIG = re.compile(
     r"(?i)^(classpath|kapt|ksp|annotationprocessor|lintchecks"
+    r"|provided|providedcompile"
     r"|.*compileonly.*|.*annotationprocessor)$")
 _TEST_CONFIG = re.compile(r"(?i)^(test|androidtest|debug)")
 
@@ -213,8 +214,10 @@ def _config_kind(config: str | None) -> str:
     return "normal"
 
 
+# $ 不管在开头还是中间（5.0-$buildNum）都是没解析掉的
+# 变量，照实写进证据、version 留空，别把半截变量当确切版本
 _DYNAMIC_VERSION = re.compile(
-    r"(\+|\*|\[|\]|\(|\)|,|latest\.|^\$|SNAPSHOT$)", re.I)
+    r"(\+|\*|\[|\]|\(|\)|,|\$|latest\.|SNAPSHOT$)", re.I)
 
 
 def _exact_version(version: str | None) -> str | None:
@@ -235,6 +238,14 @@ class _DepCollector:
         self.prefixes = _prefix_index(sdks)
         self.dynamic = 0
         self.unresolved = 0
+        # Mob 插件声明和 MobSDK {} 配置块常常不在同一份
+        # 文件里（根 build.gradle 声明 apply false、app
+        # 模块里写配置块），先攒着，全部文件扫完再定
+        # 哪个产品，别一份文件报 low 候选、另一份又确认，
+        # 合并后确认的那个还被共用证据拉回 low。
+        self.mob_labels: list[str] = []
+        self.mob_blocks: set[str] = set()
+        self._mob_flushed = False
 
     @property
     def warnings(self):
@@ -261,29 +272,56 @@ class _DepCollector:
                 ev = f"{source}:{label}"
             self.inner.add(sdk_id, ev, exact)
 
+    def note_mob_blocks(self, text):
+        """记下这份文件里 MobSDK {} 写了哪个产品块。
+        配置块所在文件未必有插件声明，扫 build/settings
+        时都顺手记，定产品时跨文件一起看。"""
+        for block, sid in _MOB_BLOCKS.items():
+            if re.search(rf"\b{block}\s*\{{", text):
+                self.mob_blocks.add(sid)
+
+    def _emit_mob(self, label):
+        if self.mob_blocks:
+            for sid in _MOB_BLOCKS.values():
+                if sid in self.mob_blocks:
+                    self.inner.add(
+                        sid, f"gradle-plugin:{label}", None)
+        else:
+            for sid in _MOB_BLOCKS.values():
+                self.inner.add(
+                    sid, f"gradle-plugin-shared:{label}", None)
+
     def add_plugin(self, plugin_id, version=None, text=None):
         """插件声明 -> medium 证据（Mob 分不清产品时 low）。
         text 是声明所在文件的全文，Mob 靠它找配置块；
-        catalog 里声明的没有配置块上下文，照共用处理。
+        catalog 里声明的没有配置块上下文，等全部文件
+        扫完还没见着配置块才照共用处理。
         插件版本不是 SDK 版本，只进证据不填 version。"""
         hits = _PLUGIN_IDS.get(plugin_id)
         if not hits:
             return
         label = plugin_id + (f"@{version}" if version else "")
-        if plugin_id == "com.mob.sdk" and text:
-            blocks = [sid for block, sid in _MOB_BLOCKS.items()
-                      if re.search(rf"\b{block}\s*\{{", text)]
-            if blocks:
-                for sid in blocks:
-                    self.inner.add(
-                        sid, f"gradle-plugin:{label}", None)
-                return
+        if plugin_id == "com.mob.sdk":
+            if text:
+                self.note_mob_blocks(text)
+            if self._mob_flushed:
+                self._emit_mob(label)
+            elif label not in self.mob_labels:
+                self.mob_labels.append(label)
+            return
         for sdk_id, shared in hits:
             kind = "gradle-plugin-shared" if shared \
                 else "gradle-plugin"
             self.inner.add(sdk_id, f"{kind}:{label}", None)
 
     def flush_warnings(self):
+        # Mob 证据等全部清单扫完再发（见 __init__），
+        # 目录合并时 result 可能由共用 collector 的另一
+        # 边出，flush 是两条路都会经过的点
+        if not self._mob_flushed:
+            self._mob_flushed = True
+            for label in self.mob_labels:
+                self._emit_mob(label)
         # 目录合并扫时 collector 是共用的，result() 只能调
         # 一次（多版本警告会重复），警告单独刷出来
         if self.dynamic:
@@ -386,8 +424,19 @@ def _strip_comments(text: str) -> str:
             end = text.find("\n", i)
             i = n if end < 0 else end
         elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
+            # Kotlin 的块注释能嵌套 /* /* */ 还在注释里 */，
+            # 按层数剥；Groovy 合法文件里不会出现这种形状
+            # （内层 */ 后面还跟 */ 直接语法错误），一并处理
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif text.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
         else:
             out.append(c)
             i += 1
@@ -480,6 +529,7 @@ def _parse_build_gradle(text: str, col: _DepCollector, name: str,
                         variables: dict | None = None,
                         count_catalog_refs: bool = True):
     text = _strip_comments(text)
+    col.note_mob_blocks(text)
     variables = dict(variables or {})
     for m in _VAR_DEF.finditer(text):
         variables.setdefault(m.group(1), m.group(3))
@@ -524,17 +574,42 @@ def _parse_build_gradle(text: str, col: _DepCollector, name: str,
 
 # ---- libs.versions.toml：version catalog ----
 
+def _toml_brace_delta(line: str) -> int:
+    """一行里没闭合的 { 数。注释和字符串里的花括号不算
+    ——[libraries] # { deps 这种注释以前会把后面整份
+    catalog 拼成一行全吞掉，还不报警告。"""
+    depth, quote, i = 0, None, 0
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "#":
+            break
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        i += 1
+    return depth
+
+
 def _parse_catalog(text: str, col: _DepCollector, name: str):
     versions: dict[str, str] = {}
     section = None
     # inline table 可能跨行，先把没闭合的行拼起来
-    lines, buf = [], ""
+    lines, buf, depth = [], "", 0
     for raw in text.splitlines():
         buf = f"{buf} {raw.strip()}" if buf else raw
-        if buf.count("{") > buf.count("}"):
+        depth += _toml_brace_delta(raw)
+        if depth > 0:
             continue
         lines.append(buf)
-        buf = ""
+        buf, depth = "", 0
     if buf:
         lines.append(buf)
     entries = []
@@ -547,10 +622,14 @@ def _parse_catalog(text: str, col: _DepCollector, name: str):
         if m:
             section = m.group(1)
             continue
-        m = re.match(r"""([\w.-]+)\s*=\s*(.+)""", s)
+        # 键带引号也是合法 TOML："my.jpush" = "..."
+        m = re.match(
+            r"""(?:"([\w.-]+)"|'([\w.-]+)'|([\w.-]+))"""
+            r"""\s*=\s*(.+)""", s)
         if not m:
             continue
-        key, val = m.group(1), m.group(2).strip()
+        key = m.group(1) or m.group(2) or m.group(3)
+        val = m.group(4).strip()
         if section == "versions":
             vm = re.match(r"""(['"])([^'"]+)\1""", val)
             if vm:
@@ -631,16 +710,22 @@ def _parse_settings(text: str, col: _DepCollector, name: str,
     _parse_plugin_decls(text, col)
     # 自定义 version catalog：名字不叫 libs.versions.toml
     # 时目录扫描认不出来，settings 里写了路径就顺着扫。
-    # 只认相对路径的 .toml，绝对路径/别的后缀不跟——
-    # 扫个工程不该顺手去读工程外的文件。
+    # 只认工程目录里的 .toml：绝对路径不跟，../ 跳出去
+    # 的、软链接指到工程外的也不跟——扫个工程不该顺手
+    # 去读工程外的文件。光查 is_absolute 挡不住 ../，
+    # 解析完再比对是不是还在 base_dir 底下。
     for m in _CATALOG_FROM.finditer(text):
         rel = m.group(2)
-        target = (base_dir / rel) if base_dir else None
-        if target is None or Path(rel).is_absolute() \
-                or not target.is_file():
+        target = None
+        if base_dir and not Path(rel).is_absolute():
+            cand = (base_dir / rel).resolve()
+            if cand.is_relative_to(base_dir.resolve()) \
+                    and cand.is_file():
+                target = cand
+        if target is None:
             col.warnings.append(
                 f"settings 里声明的 version catalog {rel} "
-                "没找到（或不是相对路径），没扫到，结果"
+                "没找到（或不在工程目录里），没扫到，结果"
                 "可能不完整。")
             continue
         try:

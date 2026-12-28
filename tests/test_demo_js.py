@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from cn_sdk_atlas import (load_dataset, to_declaration,
                           to_declaration_tsv)
 from cn_sdk_atlas.detector import Match
-from tests.apkutil import build_axml, make_apk
+from tests.apkutil import build_axml, build_dex, make_apk
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -54,6 +54,16 @@ class TestDemoJs(unittest.TestCase):
         self.assertEqual(r["conf"]["baidu-map"], "high")       # so+meta
         self.assertEqual(r["conf"]["baidu-location"], "low")   # 共用 key 候选
         self.assertEqual(r["unknown"], [])  # 已知/平台前缀不报候选
+
+    def test_js_generic_meta_does_not_pad_to_high(self):
+        # 通用 key 名（PUSH_APPID）不构成第二证据，
+        # 引用+通用 key 跟 Python 版一样只给 medium
+        r = self.run_js(
+            dex_blob=build_dex(
+                ["Lcom/example/Main;"],
+                referenced=["Lcom/igexin/sdk/PushManager;"]),
+            manifest=build_axml(meta_keys=["PUSH_APPID"]))
+        self.assertEqual(r["conf"]["getui"], "medium")
 
     def test_js_unknown_prefixes(self):
         # 未知前缀发现 JS/Python 同规则：成片未知包报候选，
